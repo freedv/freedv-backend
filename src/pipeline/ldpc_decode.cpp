@@ -79,7 +79,13 @@ static float phi(float x)
 }
 
 static const int E = (int)graph.edges.size();
-static std::vector<float> m_vc(E), m_cv(E, 0.0f);
+
+// Per-thread, not file-scope: two threads decode at once (the RX worker plus
+// anything else decoding -- a second rade_text_t on the application thread, or
+// two RX pipelines), and sharing one message array silently corrupts both
+// decodes. thread_local rather than a plain local so the real-time RX path
+// doesn't allocate on every call.
+static thread_local std::vector<float> m_vc(E), m_cv(E, 0.0f);
 
 LDPCDecodeResult ldpc_decode(const RADE_COMP* syms,
                               const float*    amplitudes,

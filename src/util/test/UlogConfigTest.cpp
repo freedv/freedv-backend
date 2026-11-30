@@ -13,7 +13,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
-
+#include <thread>
 #if defined(_WIN32)
 #include <io.h>
 #include <fcntl.h>
@@ -353,6 +353,78 @@ bool testEventToCstrEdges()
     return report(result);
 }
 
+// ulog's configuration setters are documented as callable from any thread
+// (freedv-gui changes quiet/lock/prefix from its settings UI while the RX and TX
+// threads keep logging), and the async consumer thread reads that configuration
+// unlocked every time it emits a record. Churn the consumer from one thread
+// while mutating the configuration from this one: under -fsanitize=thread the
+// plain (non-atomic) fields -- ulog.quiet, ulog.lock_function/lock_arg and
+// ulog.update_prefix_function -- are reported as data races against the
+// consumer's reads.
+void churnWhileMutating(const char* tag, const std::function<void()>& mutate)
+{
+    std::atomic<bool> producerDone{false};
+    std::thread producer([&]() {
+        for (int i = 0; i < 1500; i++)
+        {
+            log_warn("%s churn %d", tag, i);
+        }
+        producerDone.store(true, std::memory_order_relaxed);
+    });
+
+    while (!producerDone.load(std::memory_order_relaxed))
+    {
+        mutate();
+    }
+
+    producer.join();
+}
+
+bool testConfigRaceWithConsumer()
+{
+    std::cout << "Test 9 (config setters vs the async consumer thread): ";
+
+    bool result = true;
+
+    // Not wrapped in captureStderr(): ThreadSanitizer writes its report to
+    // stderr, and a redirect active when the race is reported swallows it.
+    churnWhileMutating("quiet", []() {
+        ulog_set_quiet(true);
+        ulog_set_quiet(false);
+    });
+
+    LockState lockState;
+    churnWhileMutating("lock", [&]() {
+        // The argument stays the same while the hook comes and goes: a
+        // (new function, old argument) pair can't be ruled out by two
+        // independent atomics, so ulog_set_lock() only supports changing
+        // the hook itself unless the log is quiesced first.
+        ulog_set_lock(countingLock, &lockState);
+        ulog_set_lock(nullptr, &lockState);
+    });
+    // Two threads may legitimately bracket two different lines at the same time,
+    // so only the net counts: a torn (function, arg) pair leaves a lock or an
+    // unlock without its partner. Flush first -- the consumer still has records
+    // in flight when the churn thread finishes.
+    ulog_async_flush();
+    result &= CHECK(lockState.locks.load() > 0);
+    result &= CHECK(lockState.locks.load() == lockState.unlocks.load());
+    result &= CHECK(lockState.depth.load() == 0);
+
+    struct tm tmBuf;
+    memset(&tmBuf, 0, sizeof(tmBuf));
+    churnWhileMutating("prefix", [&]() {
+        ulog_set_prefix_fn(testPrefix);
+        // Renders on this thread through the same print_prefix() the consumer
+        // is in, so both write the prefix text at once.
+        char out[256];
+        renderEvent(out, sizeof(out), &tmBuf, LOG_WARN, "main-thread render");
+        ulog_set_prefix_fn(nullptr);
+    });
+
+    return report(result);
+}
+
 } // namespace
 
 int main(int, char**)
@@ -367,6 +439,7 @@ int main(int, char**)
     result &= testEventToCstr();
     result &= testWebsocketppUlogAdapter();
     result &= testEventToCstrEdges();
+    result &= testConfigRaceWithConsumer();
 
     return result ? 0 : -1;
 }
