@@ -75,7 +75,13 @@ void UdpReporter::addReceiveRecord(std::string callsign, std::string mode,
 {
     // ── Build ISO-8601 UTC timestamp ─────────────────────────────────────────
     std::time_t now = std::time(nullptr);
-    std::tm* utc = std::gmtime(&now); // NOLINT(concurrency-mt-unsafe)
+    std::tm utcBuf{};
+#if defined(_WIN32)
+    gmtime_s(&utcBuf, &now);
+#else
+    gmtime_r(&now, &utcBuf);
+#endif // defined(_WIN32)
+    const std::tm* utc = &utcBuf;
 
     char timestampBuf[21]; // "YYYY-MM-DDTHH:MM:SSZ\0"
     std::strftime(timestampBuf, sizeof(timestampBuf), "%Y-%m-%dT%H:%M:%SZ", utc);
