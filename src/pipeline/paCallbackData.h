@@ -32,6 +32,11 @@ typedef struct paCallBackData
         // empty
     }
 
+    // The pointers below are read on every pass of a MinimalTxRxThread worker
+    // and are not atomic: assign them before starting the thread (its start
+    // handshake orders that write against the worker's first loop pass).
+    // Re-pointing one while a worker runs races those reads, and freeing the old
+    // FIFO can pull it out from under a worker that is inside it.
     // FIFOs attached to first sound card
     GenericFIFO<short>    *infifo1;
     GenericFIFO<short>    *outfifo1;

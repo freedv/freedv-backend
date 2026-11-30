@@ -67,8 +67,19 @@ public:
     virtual bool mustStopWork() FREEDV_NONBLOCKING override { return false; }
 
 private:
-    int extraTimeNs_;
-    std::chrono::time_point<std::chrono::steady_clock> startTime_;
+    // Per calling thread. MinimalTxRxThread takes the helper as a
+    // shared_ptr<IRealtimeHelper> and the TX and RX workers both call
+    // start/stopRealTimeWork() on it every loop pass, so shared members raced
+    // (and were read before ever being written). Each worker paces its own
+    // loop, so each needs its own copy.
+    //
+    // Being static, the state belongs to the thread, not to the helper: every
+    // MinimalRealtimeHelper used on one thread shares it. setHelperRealTime()
+    // resets it, which each worker calls once before its loop. That also makes
+    // the thread's first access (which allocates the thread_local storage on
+    // macOS) happen there rather than inside real-time work.
+    static inline thread_local int extraTimeNs_ = 0;
+    static inline thread_local std::chrono::time_point<std::chrono::steady_clock> startTime_ = {};
 };
 
 #endif // MINIMAL_REALTIME_HELPER_H

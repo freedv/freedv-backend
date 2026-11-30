@@ -39,7 +39,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <array>
+#include <functional>
 #include <random>
+#include <atomic>
+#include <thread>
 
 // Map codeword bits to QPSK symbols.
 static void bits_to_qpsk(const std::array<uint8_t,112>& bits, RADE_COMP syms[56])
@@ -514,6 +517,78 @@ int main()
             }
         }
         printf("Systematic codeword: %s\n\n", ok ? "PASS" : "FAIL");
+        success &= ok;
+    }
+
+    // --- Test 10: two decoders running at the same time ---
+    //
+    // The belief-propagation message arrays used to be file-scope statics, so
+    // two threads decoding concurrently (the RX worker plus anything else that
+    // decodes -- a second rade_text_t on the application thread, or a second RX
+    // pipeline) overwrote each other's messages. Nothing crashes: both just
+    // decode wrong. Under -fsanitize=thread the shared arrays are reported as a
+    // data race; here the symptom is asserted directly.
+    printf("=== Test 10: concurrent decodes do not share scratch ===\n");
+    {
+        bool ok = true;
+        std::mt19937 rngSetup(20260101);
+
+        std::array<uint8_t,56> msgA{};
+        std::array<uint8_t,56> msgB{};
+        for (int j = 0; j < 56; j++) { msgA[j] = rngSetup() & 1; msgB[j] = rngSetup() & 1; }
+        auto cwA = ldpc_encode(msgA);
+        auto cwB = ldpc_encode(msgB);
+
+        // Same faded channel as Test 8: the decoder needs several BP iterations,
+        // so the two threads spend most of their time inside ldpc_decode().
+        auto decodeOk = [&](const std::array<uint8_t,56>& msg,
+                            const std::array<uint8_t,112>& cw) {
+            std::mt19937 rng(31415);
+            RADE_COMP syms[56];
+            bits_to_qpsk(cw, syms);
+            add_noise(syms, 0.05f, rng);
+            float amplitudes[56];
+            for (int k = 0; k < 56; k++) {
+                float amp = std::sqrt(syms[k].real*syms[k].real + syms[k].imag*syms[k].imag);
+                if (amp > 1e-6f) {
+                    syms[k].real /= amp;
+                    syms[k].imag /= amp;
+                    amplitudes[k] = amp;
+                } else {
+                    amplitudes[k] = 1.0f;
+                }
+            }
+
+            auto res = ldpc_decode(syms, amplitudes, 0.05f * 0.05f);
+            if (!res.converged) return false;
+            for (int i = 0; i < 56; i++)
+                if (res.message[i] != msg[i]) return false;
+            return true;
+        };
+
+        std::atomic<bool> go{false};
+        std::atomic<bool> okA{true};
+        std::atomic<bool> okB{true};
+
+        auto worker = [&](const std::array<uint8_t,56>& msg,
+                         const std::array<uint8_t,112>& cw,
+                         std::atomic<bool>& verdict) {
+            while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            for (int i = 0; i < 300; i++)
+                if (!decodeOk(msg, cw)) verdict = false;
+        };
+
+        std::thread threadA(worker, std::cref(msgA), std::cref(cwA), std::ref(okA));
+        std::thread threadB(worker, std::cref(msgB), std::cref(cwB), std::ref(okB));
+        go.store(true, std::memory_order_release);
+        threadA.join();
+        threadB.join();
+
+        if (!okA.load() || !okB.load()) {
+            printf("  FAIL threadA=%s threadB=%s\n", okA.load()?"ok":"corrupted", okB.load()?"ok":"corrupted");
+        }
+        ok = okA.load() && okB.load();
+        printf("Concurrent decodes: %s\n\n", ok ? "PASS" : "FAIL");
         success &= ok;
     }
 

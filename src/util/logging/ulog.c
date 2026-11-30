@@ -32,20 +32,60 @@
 #include "ulog_async.h"
 #endif
 
-// ulog_set_level() may be called from any thread (e.g. a settings UI) while the
-// async consumer thread -- and, with ULOG_ASYNC, every logging thread -- reads
-// the level unlocked on the hot path (the `level < ulog.level` early-out). Make
-// just this one field atomic so those accesses are race-free. Relaxed ordering
-// is enough: the level is an independent knob, not a gate on other state.
+// ulog_set_level()/ulog_set_quiet()/ulog_set_lock()/ulog_set_prefix_fn() may be
+// called from any thread (e.g. a settings UI) while the async consumer thread --
+// and, with ULOG_ASYNC, every logging thread -- reads this configuration
+// unlocked on the hot path. Make these fields atomic so those accesses are
+// race-free. Relaxed ordering is enough: each is an independent knob, not a gate
+// on other state.
 #if defined(ULOG_ASYNC) && !defined(__STDC_NO_ATOMICS__)
 #include <stdatomic.h>
 typedef _Atomic int ulog_level_t;
 #define ULOG_LEVEL_LOAD()   atomic_load_explicit(&ulog.level, memory_order_relaxed)
 #define ULOG_LEVEL_STORE(v) atomic_store_explicit(&ulog.level, (v), memory_order_relaxed)
+typedef _Atomic bool ulog_quiet_t;
+#define ULOG_QUIET_LOAD()   atomic_load_explicit(&ulog.quiet, memory_order_relaxed)
+#define ULOG_QUIET_STORE(v) atomic_store_explicit(&ulog.quiet, (v), memory_order_relaxed)
+typedef _Atomic(ulog_LockFn) ulog_lockfn_t;
+typedef _Atomic(void*) ulog_lockarg_t;
+#define ULOG_LOCKFN_LOAD()  atomic_load_explicit(&ulog.lock_function, memory_order_acquire)
+#define ULOG_LOCKFN_STORE(v) atomic_store_explicit(&ulog.lock_function, (v), memory_order_release)
+#define ULOG_LOCKARG_LOAD() atomic_load_explicit(&ulog.lock_arg, memory_order_relaxed)
+#define ULOG_LOCKARG_STORE(v) atomic_store_explicit(&ulog.lock_arg, (v), memory_order_relaxed)
+#if FEATURE_CUSTOM_PREFIX
+typedef _Atomic(ulog_PrefixFn) ulog_prefixfn_t;
+#define ULOG_PREFIX_LOAD()  atomic_load_explicit(&ulog.update_prefix_function, memory_order_acquire)
+#define ULOG_PREFIX_STORE(v) atomic_store_explicit(&ulog.update_prefix_function, (v), memory_order_release)
+#endif
+// Every atomic here must be lock-free, so that it's plain loads and stores (no
+// libatomic lock, which the real-time threads that log mustn't take). Function
+// pointers have no _LOCK_FREE macro of their own; on every target FreeDV builds
+// for they're the size of an object pointer, which ATOMIC_POINTER_LOCK_FREE covers.
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "ulog's atomic level must be lock-free");
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "ulog's atomic quiet flag must be lock-free");
+_Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "ulog's atomic hooks must be lock-free");
+_Static_assert(sizeof(ulog_LockFn) == sizeof(void *), "ulog's lock hook must be pointer-sized to be lock-free");
+#if FEATURE_CUSTOM_PREFIX
+_Static_assert(sizeof(ulog_PrefixFn) == sizeof(void *), "ulog's prefix hook must be pointer-sized to be lock-free");
+#endif
 #else
 typedef int ulog_level_t;
 #define ULOG_LEVEL_LOAD()   (ulog.level)
 #define ULOG_LEVEL_STORE(v) (ulog.level = (v))
+typedef bool ulog_quiet_t;
+#define ULOG_QUIET_LOAD()   (ulog.quiet)
+#define ULOG_QUIET_STORE(v) (ulog.quiet = (v))
+typedef ulog_LockFn ulog_lockfn_t;
+typedef void* ulog_lockarg_t;
+#define ULOG_LOCKFN_LOAD()  (ulog.lock_function)
+#define ULOG_LOCKFN_STORE(v) (ulog.lock_function = (v))
+#define ULOG_LOCKARG_LOAD() (ulog.lock_arg)
+#define ULOG_LOCKARG_STORE(v) (ulog.lock_arg = (v))
+#if FEATURE_CUSTOM_PREFIX
+typedef ulog_PrefixFn ulog_prefixfn_t;
+#define ULOG_PREFIX_LOAD()  (ulog.update_prefix_function)
+#define ULOG_PREFIX_STORE(v) (ulog.update_prefix_function = (v))
+#endif
 #endif
 
 #define ULOG_NEW_LINE_ON true
@@ -70,19 +110,19 @@ typedef struct {
 
 /// @brief Logger object
 typedef struct {
-    ulog_LockFn lock_function;  // Mutex function
-    void *lock_arg;             // Mutex argument
-    ulog_level_t level;         // Debug level (atomic under ULOG_ASYNC)
-    bool quiet;                 // Quiet mode
-    Callback callback_stdout;   // to stdout
+    ulog_lockfn_t lock_function;  // Mutex function (atomic under ULOG_ASYNC)
+    ulog_lockarg_t lock_arg;      // Mutex argument (atomic under ULOG_ASYNC)
+    ulog_level_t level;           // Debug level (atomic under ULOG_ASYNC)
+    ulog_quiet_t quiet;           // Quiet mode (atomic under ULOG_ASYNC)
 
 #if FEATURE_EXTRA_OUTPUTS
     Callback callbacks[CFG_EXTRA_OUTPUTS];  // Extra callbacks
 #endif
 
 #if FEATURE_CUSTOM_PREFIX
-    ulog_PrefixFn update_prefix_function;        // Custom prefix function
-    char custom_prefix[CFG_CUSTOM_PREFIX_SIZE];  // Custom prefix
+    // The prefix text itself is rendered into a caller-owned buffer (see
+    // write_formatted_message()); only the hook is shared state.
+    ulog_prefixfn_t update_prefix_function;  // Custom prefix function
 #endif
 
 } ulog_t;
@@ -93,7 +133,6 @@ static ulog_t ulog = {
         .lock_arg        = NULL,
         .level           = LOG_TRACE,
         .quiet           = false,
-        .callback_stdout = {0},
 
 
 #if FEATURE_EXTRA_OUTPUTS
@@ -103,7 +142,6 @@ static ulog_t ulog = {
 
 #if FEATURE_CUSTOM_PREFIX
         .update_prefix_function = NULL,
-        .custom_prefix          = {0},
 #endif
 
 };
@@ -171,13 +209,17 @@ static void print_time_full(ulog_Event *ev, FILE *file) {
 #if FEATURE_CUSTOM_PREFIX
 
 void ulog_set_prefix_fn(ulog_PrefixFn function) {
-    ulog.update_prefix_function = function;
+    ULOG_PREFIX_STORE(function);
 }
 
-static void print_prefix(ulog_Event *ev, FILE *file) {
-    if (ulog.update_prefix_function) {
-        ulog.update_prefix_function(ev, ulog.custom_prefix, CFG_CUSTOM_PREFIX_SIZE);
-        fprintf(file, "%s", ulog.custom_prefix);
+// `prefix` is storage the caller owns: it used to be one process-global buffer,
+// which two threads rendering at once (the async consumer and a
+// ulog_event_to_cstr() caller) wrote over each other.
+static void print_prefix(ulog_Event *ev, FILE *file, char *prefix) {
+    ulog_PrefixFn fn = ULOG_PREFIX_LOAD();
+    if (fn) {
+        fn(ev, prefix, CFG_CUSTOM_PREFIX_SIZE);
+        fprintf(file, "%s", prefix);
     }
 }
 
@@ -459,25 +501,48 @@ int ulog_add_topic(const char *topic_name, bool enable) {
    Core Functionality: Thread Safety
 ============================================================================ */
 
-/// @brief Locks if the function provided
-static void lock(void) {
-    if (ulog.lock_function) {
-        ulog.lock_function(true, ulog.lock_arg);
+// The hook plus its user data that one line is bracketed with. Captured once by
+// lock() and handed to unlock(), so removing the hook (ulog_set_lock(NULL, ...))
+// while a line is in flight cannot leave the caller's mutex half-taken.
+typedef struct {
+    ulog_LockFn fn;
+    void *arg;
+} ulog_LockPair;
+
+/// @brief Locks if the function provided; the result must be passed to unlock()
+static ulog_LockPair lock(void) {
+    ulog_LockPair pair = { ULOG_LOCKFN_LOAD(), ULOG_LOCKARG_LOAD() };
+    if (pair.fn) {
+        pair.fn(true, pair.arg);
     }
+    return pair;
 }
 
-/// @brief Unlocks if the function provided
-static void unlock(void) {
-    if (ulog.lock_function) {
-        ulog.lock_function(false, ulog.lock_arg);
+/// @brief Unlocks with the hook lock() used
+static void unlock(ulog_LockPair pair) {
+    if (pair.fn) {
+        pair.fn(false, pair.arg);
     }
 }
 
 
 /// @brief  Sets the lock function and user data
 void ulog_set_lock(ulog_LockFn function, void *lock_arg) {
-    ulog.lock_function = function;
-    ulog.lock_arg      = lock_arg;
+    // Each field is atomic, so reading one while another thread writes it is no
+    // longer undefined. The pair still can't be swapped atomically. lock()
+    // loads the hook (acquire) and then the argument, and the argument is
+    // stored first here, so a thread that sees the new hook also sees the new
+    // argument. But one that loads the hook just before this call can still
+    // load the new argument, pairing the previous hook with this argument.
+    // Callers therefore change only the hook while other threads may be
+    // logging (keep lock_arg the same, or quiesce the log first).
+    if (function != NULL) {
+        ULOG_LOCKARG_STORE(lock_arg);
+        ULOG_LOCKFN_STORE(function);
+    } else {
+        ULOG_LOCKFN_STORE(NULL);
+        ULOG_LOCKARG_STORE(lock_arg);
+    }
 }
 
 
@@ -523,7 +588,8 @@ static void write_formatted_message(ulog_Event *ev, FILE *file, bool full_time, 
 #endif  // FEATURE_TIME
 
 #if FEATURE_CUSTOM_PREFIX
-    print_prefix(ev, file);
+    char prefix[CFG_CUSTOM_PREFIX_SIZE];
+    print_prefix(ev, file, prefix);
 #endif
 
 #if FEATURE_TOPICS
@@ -588,14 +654,12 @@ int ulog_event_to_cstr(ulog_Event *ev, char *out, size_t out_size) {
 /// @brief Processes the stdout callback
 /// @param ev - Event
 static void log_to_stdout(ulog_Event *ev) {
-    if (!ulog.quiet) {
-        // Initializing the stdout callback if not set
-        if (!ulog.callback_stdout.function) {
-            ulog.callback_stdout = (Callback){callback_stdout,
-                                              stderr,  // we use udata to pass the file pointer
-                                              LOG_TRACE};
-        }
-        process_callback(ev, &ulog.callback_stdout);
+    if (!ULOG_QUIET_LOAD()) {
+        // Built per call: the shared one used to be filled in lazily here, which
+        // raced when two threads took the synchronous path at once. Its level is
+        // LOG_TRACE, so process_callback() never filters.
+        Callback cb = {callback_stdout, stderr, LOG_TRACE};
+        process_callback(ev, &cb);
     }
 }
 
@@ -658,7 +722,7 @@ void ulog_log(int level, const char *file, int line, const char *topic, const ch
 
     va_start(ev.message_format_args, message);
 
-    lock();
+    ulog_LockPair lk = lock();
 
     log_to_stdout(&ev);
 
@@ -666,7 +730,7 @@ void ulog_log(int level, const char *file, int line, const char *topic, const ch
     log_to_extra_outputs(&ev);
 #endif
 
-    unlock();
+    unlock(lk);
 
     va_end(ev.message_format_args);
 }
@@ -696,7 +760,7 @@ static void emit_prerendered_(int level, const char *file, int line,
 
     va_start(ev.message_format_args, tm_buf);
 
-    lock();
+    ulog_LockPair lk = lock();
 
     log_to_stdout(&ev);
 
@@ -704,7 +768,7 @@ static void emit_prerendered_(int level, const char *file, int line,
     log_to_extra_outputs(&ev);
 #endif
 
-    unlock();
+    unlock(lk);
 
     va_end(ev.message_format_args);
 }
@@ -793,5 +857,5 @@ void ulog_set_level(int level) {
 
 /// @brief Sets the quiet mode
 void ulog_set_quiet(bool enable) {
-    ulog.quiet = enable;
+    ULOG_QUIET_STORE(enable);
 }

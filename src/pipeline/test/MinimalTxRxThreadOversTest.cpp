@@ -328,13 +328,19 @@ bool threadGuardsStopOnHelperAndFullOutputFifo()
     txThread->stop();
     rxThread->stop();
 
-    bool result = txBlocked && txIdle && rxFrozen && rxIdle;
+    // stop() joined the worker, which deleted the pipeline and with it the
+    // transmit step. The getter must still answer without touching the step:
+    // reading it is a heap-use-after-free, which the ASan job reports here.
+    bool txFrameReadable = txThread->getTxNNomModemSamples() == txFrame;
+
+    bool result = txBlocked && txIdle && rxFrozen && rxIdle && txFrameReadable;
     if (!result)
     {
         std::cerr << "[txBlocked=" << txBlocked << " txIdle=" << txIdle << " rxFrozen=" << rxFrozen
                   << " rxIdle=" << rxIdle << " infifo1=" << cbData.infifo1->numUsed()
                   << " outfifo1=" << cbData.outfifo1->numUsed() << " infifo2=" << cbData.infifo2->numUsed()
-                  << " outfifo2=" << cbData.outfifo2->numUsed() << " (rxFrame=" << rxFrame << ")]...";
+                  << " outfifo2=" << cbData.outfifo2->numUsed() << " txFrameReadable=" << txFrameReadable
+                  << " (rxFrame=" << rxFrame << ")]...";
     }
 
     txThread.reset();

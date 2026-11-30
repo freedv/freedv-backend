@@ -40,6 +40,17 @@
 
 #include "HRA_56_56.h"
 
+// The edge count is a compile-time constant (the number of ones in H_a), so the
+// decoder's message arrays can be fixed-size locals in ldpc_decode(). LDPCGraph's
+// constructor asserts the two agree.
+static constexpr int E = [] {
+    int n = 0;
+    for (int i = 0; i < 56; i++)
+        for (int j = 0; j < 112; j++)
+            n += HRA_56_56[i][j] != 0;
+    return n;
+}();
+
 // ---- Tanner graph built from H = [H_a | H_b] ----
 struct LDPCGraph {
     struct Edge { int check, var; };
@@ -60,6 +71,7 @@ struct LDPCGraph {
         for (int i = 0; i < 56; i++)
             for (int j = 0; j < 112; j++)
                 if (HRA_56_56[i][j]) add(i, j);
+        assert((int)edges.size() == E);
     }
 };
 
@@ -78,9 +90,6 @@ static float phi(float x)
     return std::log((expx + 1.0f) / (expx - 1.0f));
 }
 
-static const int E = (int)graph.edges.size();
-static std::vector<float> m_vc(E), m_cv(E, 0.0f);
-
 LDPCDecodeResult ldpc_decode(const RADE_COMP* syms,
                               const float*    amplitudes,
                               float           noise_var,
@@ -94,6 +103,16 @@ LDPCDecodeResult ldpc_decode(const RADE_COMP* syms,
 
     // m_vc[e]: variable-to-check message on edge e
     // m_cv[e]: check-to-variable message on edge e
+    //
+    // Locals, not file-scope: two threads decode at once (the RX worker plus
+    // anything else decoding -- a second rade_text_t on the application thread,
+    // or two RX pipelines), and sharing one pair of arrays silently corrupts
+    // both decodes. On the stack rather than thread_local or std::vector,
+    // neither of which is allocation-free on the real-time RX path: a vector
+    // mallocs, and on macOS thread_local storage is malloc'ed by the first
+    // access from each thread. They're 2 x E floats (about 2 KB), and fully
+    // written below before use.
+    float m_vc[E], m_cv[E];
     for (int e = 0; e < E; e++)
     {
         m_vc[e] = llr_ch[graph.edges[e].var];

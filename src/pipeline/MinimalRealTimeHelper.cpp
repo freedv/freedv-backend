@@ -43,6 +43,10 @@
 
 void MinimalRealtimeHelper::setHelperRealTime()
 {
+    // Start this thread's pacing afresh (see the header).
+    extraTimeNs_ = 0;
+    startTime_ = std::chrono::steady_clock::now();
+
 #if defined(USE_RTKIT)
     DBusError error;
     DBusConnection* bus = nullptr;
