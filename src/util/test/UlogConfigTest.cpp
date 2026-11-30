@@ -6,6 +6,7 @@
 // Every test restores the default configuration before returning.
 
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -13,7 +14,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
-
+#include <thread>
 #if defined(_WIN32)
 #include <io.h>
 #include <fcntl.h>
@@ -353,6 +354,115 @@ bool testEventToCstrEdges()
     return report(result);
 }
 
+// ulog's configuration setters are documented as callable from any thread
+// (freedv-gui changes quiet/lock/prefix from its settings UI while the RX and TX
+// threads keep logging), and the async consumer thread reads that configuration
+// unlocked every time it emits a record. Churn the consumer from one thread
+// while mutating the configuration from this one: under -fsanitize=thread the
+// plain (non-atomic) fields -- ulog.quiet, ulog.lock_function/lock_arg and
+// ulog.update_prefix_function -- are reported as data races against the
+// consumer's reads.
+//
+// The overlap has to be real: logging 1500 lines flat out fills the async ring
+// in microseconds, drops most of them, and is done before the consumer has
+// emitted any, so the mutations ran against nothing. The producer is paced so
+// the consumer keeps up, and the churn lasts until at least 1500 lines are
+// logged and `exercised` says the consumer has been seen running with the
+// configuration being changed (or 10 s have passed, for the checks to report).
+void churnWhileMutating(const char* tag, const std::function<void()>& mutate,
+                        const std::function<bool()>& exercised = []() { return true; })
+{
+    std::atomic<bool> stop{false};
+    std::atomic<int> logged{0};
+    std::thread producer([&]() {
+        for (int i = 0; !stop.load(std::memory_order_relaxed); i++)
+        {
+            log_warn("%s churn %d", tag, i);
+            logged.store(i + 1, std::memory_order_relaxed);
+            if (i % 32 == 31)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    });
+
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while ((logged.load(std::memory_order_relaxed) < 1500 || !exercised()) &&
+           std::chrono::steady_clock::now() < deadline)
+    {
+        mutate();
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    producer.join();
+}
+
+bool testConfigRaceWithConsumer()
+{
+    std::cout << "Test 9 (config setters vs the async consumer thread): ";
+
+    bool result = true;
+
+    // Not wrapped in captureStderr(): ThreadSanitizer writes its report to
+    // stderr, and a redirect active when the race is reported swallows it.
+    churnWhileMutating("quiet", []() {
+        ulog_set_quiet(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ulog_set_quiet(false);
+    });
+
+    LockState lockState;
+    churnWhileMutating("lock", [&]() {
+        // The argument stays the same while the hook comes and goes: a
+        // (new function, old argument) pair can't be ruled out by two
+        // independent atomics, so ulog_set_lock() only supports changing
+        // the hook itself unless the log is quiesced first.
+        //
+        // The dwell between installing and removing it matters: back to back,
+        // the hook is visible for a few nanoseconds per pass, and on a runner
+        // where stderr is slow the consumer only emits a few dozen lines while
+        // this loop runs, so it can miss the window entirely (locks == 0). The
+        // transitions still race the consumer's reads either way -- ThreadSanitizer
+        // needs no timing overlap.
+        //
+        // The burst of flips after it is what tests the (function, arg) capture
+        // in lock()/unlock(): an unbalanced pair only happens when the hook
+        // changes while the consumer is between the two, which a lone flip per
+        // millisecond rarely hits. ThreadSanitizer can't see that -- it isn't a
+        // data race -- so only the balanced-count checks below catch it.
+        ulog_set_lock(countingLock, &lockState);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int flip = 0; flip < 1000; flip++)
+        {
+            ulog_set_lock(nullptr, &lockState);
+            ulog_set_lock(countingLock, &lockState);
+        }
+        ulog_set_lock(nullptr, &lockState);
+    }, [&]() { return lockState.locks.load() > 0; });
+    // Two threads may legitimately bracket two different lines at the same time,
+    // so only the net counts: a torn (function, arg) pair leaves a lock or an
+    // unlock without its partner. Flush first -- the consumer still has records
+    // in flight when the churn thread finishes.
+    ulog_async_flush();
+    result &= CHECK(lockState.locks.load() > 0);
+    result &= CHECK(lockState.locks.load() == lockState.unlocks.load());
+    result &= CHECK(lockState.depth.load() == 0);
+
+    struct tm tmBuf;
+    memset(&tmBuf, 0, sizeof(tmBuf));
+    churnWhileMutating("prefix", [&]() {
+        ulog_set_prefix_fn(testPrefix);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // Renders on this thread through the same print_prefix() the consumer
+        // is in, so both write the prefix text at once.
+        char out[256];
+        renderEvent(out, sizeof(out), &tmBuf, LOG_WARN, "main-thread render");
+        ulog_set_prefix_fn(nullptr);
+    });
+
+    return report(result);
+}
+
 } // namespace
 
 int main(int, char**)
@@ -367,6 +477,7 @@ int main(int, char**)
     result &= testEventToCstr();
     result &= testWebsocketppUlogAdapter();
     result &= testEventToCstrEdges();
+    result &= testConfigRaceWithConsumer();
 
     return result ? 0 : -1;
 }
