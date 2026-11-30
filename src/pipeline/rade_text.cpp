@@ -69,16 +69,15 @@ static char LastLDPCAsBits[LDPC_TOTAL_SIZE_BITS];
 
 // The registered callback and its user data swap as one unit: rade_text_set_rx_callback()
 // runs on the application thread while the RX worker thread calls the callback.
-struct RxCallback
-{
-    on_text_rx_t fn;
-    void *state;
-};
+// A spin lock rather than one atomic pair -- a 16-byte std::atomic needs
+// libatomic, which this project does not link.
+static audio_spin_mutex rxCallbackLock;
 
 /* Internal definition of rade_text_t. */
 typedef struct RadeTextImpl
 {
-    std::atomic<RxCallback> rx_cb;
+    on_text_rx_t text_rx_callback;  // both guarded by rxCallbackLock
+    void *callback_state;
 
     char tx_text[LDPC_TOTAL_SIZE_BITS];
     int tx_text_index;
@@ -93,7 +92,8 @@ typedef struct RadeTextImpl
     int unusedEooErrCount;
 
     RadeTextImpl()
-        : rx_cb({nullptr, nullptr})
+        : text_rx_callback(nullptr)
+        , callback_state(nullptr)
         , tx_text_index(0)
         , tx_text_length(0)
         , enableStats(1)
@@ -106,7 +106,8 @@ typedef struct RadeTextImpl
     }
 
     RadeTextImpl(const RadeTextImpl& rhs)
-        : rx_cb(rhs.rx_cb.load())
+        : text_rx_callback(rhs.text_rx_callback)
+        , callback_state(rhs.callback_state)
         , tx_text_index(rhs.tx_text_index)
         , tx_text_length(rhs.tx_text_length)
         , enableStats(rhs.enableStats.load())
@@ -426,11 +427,17 @@ void rade_text_rx(rade_text_t ptr, float *syms, int symSize)
 
         log_info("rxCRC: %d, calcCRC: %d, decodedStr: %s", receivedCRC, calcCRC, &decodedStr[RADE_TEXT_CRC_LENGTH]);
 
-        auto cb = obj->rx_cb.load();
-        if (receivedCRC == calcCRC && cb.fn)
+        on_text_rx_t cbFn;
+        void *cbState;
+        rxCallbackLock.lock();
+        cbFn = obj->text_rx_callback;
+        cbState = obj->callback_state;
+        rxCallbackLock.unlock();
+        if (receivedCRC == calcCRC && cbFn)
         {
-            // We got a valid string. Call assigned callback.
-            cb.fn(obj, &decodedStr[RADE_TEXT_CRC_LENGTH], strlen(&decodedStr[RADE_TEXT_CRC_LENGTH]), cb.state);
+            // Called outside the lock: the callback is application code and may
+            // come back into the rade_text API.
+            cbFn(obj, &decodedStr[RADE_TEXT_CRC_LENGTH], strlen(&decodedStr[RADE_TEXT_CRC_LENGTH]), cbState);
         }
     }
 }
@@ -579,7 +586,10 @@ void rade_text_set_rx_callback(rade_text_t ptr, on_text_rx_t text_rx_fn, void *s
     rade_text_impl_t *impl = (rade_text_impl_t *)ptr;
     assert(impl != NULL);
 
-    impl->rx_cb.store({text_rx_fn, state});
+    rxCallbackLock.lock();
+    impl->text_rx_callback = text_rx_fn;
+    impl->callback_state = state;
+    rxCallbackLock.unlock();
 }
 
 void rade_text_enable_stats_output(rade_text_t ptr, int enable)

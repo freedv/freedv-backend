@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <array>
+#include <functional>
 #include <random>
 #include <atomic>
 #include <thread>
