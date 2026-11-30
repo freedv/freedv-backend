@@ -329,9 +329,8 @@ bool threadGuardsStopOnHelperAndFullOutputFifo()
     rxThread->stop();
 
     // stop() joined the worker, which deleted the pipeline and with it the
-    // transmit step whose pointer it had cached in txStep_. The getter must
-    // fall back to the static figure: reading the cached one is a
-    // heap-use-after-free, which the ASan job reports here.
+    // transmit step. The getter must still answer without touching the step:
+    // reading it is a heap-use-after-free, which the ASan job reports here.
     bool txFrameReadable = txThread->getTxNNomModemSamples() == txFrame;
 
     bool result = txBlocked && txIdle && rxFrozen && rxIdle && txFrameReadable;
