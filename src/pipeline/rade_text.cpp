@@ -161,8 +161,9 @@ static constexpr int RADE_TEXT_COMBINE_MIN_COPIES = 2;
 // in simulation). Optionally (see rade_text_enable_rx_combine_confirm()), a
 // decode that only a combining accumulator produced is held until the same
 // block (identical index, last-block flag and characters) decodes again a
-// whole number of codewords later -- i.e. at the same alignment within the
-// cycle -- within RADE_TEXT_COMBINE_CONFIRM_WINDOW symbols. That restores
+// whole number of codewords later -- i.e. codeword-aligned again, though not
+// necessarily a whole number of cycles later for a multi-block message --
+// within RADE_TEXT_COMBINE_CONFIRM_WINDOW symbols. That restores
 // the no-combining false decode rate at the cost of one extra repetition of
 // the block (>= 1 codeword) of latency near threshold.
 static constexpr int RADE_TEXT_COMBINE_CONFIRM_WINDOW = 2 * RADE_TEXT_COMBINE_MAX_PERIOD;
@@ -205,6 +206,13 @@ typedef struct RadeTextImpl
     // cycled in block-index order by rade_text_tx_next_symbol() one bit per
     // call. tx_num_blocks is how many of them are actually part of the
     // current message (1 for anything that fits in a single block).
+    //
+    // All four guarded by txLock: rade_text_generate_tx_string() runs on the
+    // application thread whenever the callsign changes, and
+    // rade_text_tx_next_symbol() on the real-time TX thread once per modem
+    // frame. A spin lock because that reader is real-time and both critical
+    // sections are short (a copy of the encoded blocks; one array read).
+    audio_spin_mutex txLock;
     char tx_text[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
     int tx_num_blocks;
     int tx_block_index;
@@ -302,9 +310,9 @@ typedef struct RadeTextImpl
     RadeTextImpl(const RadeTextImpl& rhs)
         : text_rx_callback(nullptr)
         , callback_state(nullptr)
-        , tx_num_blocks(rhs.tx_num_blocks)
-        , tx_block_index(rhs.tx_block_index)
-        , tx_symbol_index(rhs.tx_symbol_index)
+        , tx_num_blocks(1)    // copied under rhs.txLock below
+        , tx_block_index(0)
+        , tx_symbol_index(0)
         , rx_write_idx(rhs.rx_write_idx)
         , rx_filled(rhs.rx_filled)
         , rx_sweep_next_rot(rhs.rx_sweep_next_rot)
@@ -318,7 +326,6 @@ typedef struct RadeTextImpl
         , rx_total_syms(rhs.rx_total_syms)
         , rx_combine_confirm(rhs.rx_combine_confirm)
     {
-        memcpy(tx_text, rhs.tx_text, sizeof(tx_text));
         memcpy(rx_combine_acc, rhs.rx_combine_acc, sizeof(rx_combine_acc));
         memcpy(rx_combine_idx, rhs.rx_combine_idx, sizeof(rx_combine_idx));
         memcpy(rx_confirm_pending, rhs.rx_confirm_pending, sizeof(rx_confirm_pending));
@@ -330,6 +337,16 @@ typedef struct RadeTextImpl
         memcpy(inbound_pending_amps, rhs.inbound_pending_amps, sizeof(float) * LDPC_TOTAL_SIZE_BITS);
         memcpy(rx_asm_chars, rhs.rx_asm_chars, sizeof(rx_asm_chars));
         memcpy(rx_asm_received, rhs.rx_asm_received, sizeof(rx_asm_received));
+
+        // The TX state is copied over again under rhs's txLock: rhs may be
+        // streaming on its TX thread while this copy is made.
+        auto& rhsTxLock = const_cast<audio_spin_mutex&>(rhs.txLock);
+        rhsTxLock.lock();
+        memcpy(tx_text, rhs.tx_text, sizeof(tx_text));
+        tx_num_blocks = rhs.tx_num_blocks;
+        tx_block_index = rhs.tx_block_index;
+        tx_symbol_index = rhs.tx_symbol_index;
+        rhsTxLock.unlock();
 
         // (Under the lock, like every other access to the pair.)
         rxCallbackLock.lock();
@@ -347,12 +364,15 @@ typedef struct RadeTextImpl
 static_assert(std::atomic<int>::is_always_lock_free, "rade_text's enableStats must be lock-free");
 
 // Number of candidate rotations tried per rade_text_rx_symbol() call while a
-// sweep is in progress. At roughly 1ms per LDPC decode attempt, 8 per call
-// bounds the extra work added to a single ~40ms modem-frame callback to
-// roughly 8ms, well short of a real-time budget concern, while still
-// completing a full LDPC_TOTAL_SIZE_BITS-rotation sweep in ~14 frames
-// (~560ms) -- far faster than waiting for the naturally-sliding window to
-// cover the same ground (up to another full ~4.48s cycle).
+// sweep is in progress. A decode attempt that doesn't converge -- 111 of
+// every 112 rotations tried -- runs all MAX_CONFIDENT_ITERATIONS iterations,
+// which measured about 80 us at -O2 on a desktop CPU (Apple M-series, and
+// similar on x86-64; about 4x that at -O0). So 8 per call adds well under
+// 1 ms to a ~40ms modem-frame callback, while still completing a full
+// LDPC_TOTAL_SIZE_BITS-rotation sweep in ~14 frames (~560ms) -- far faster
+// than waiting for the naturally-sliding window to cover the same ground (up
+// to another full ~4.48s cycle). There's room for more per call on such
+// CPUs; the value leaves headroom for slower ones.
 static constexpr int ROTATIONS_PER_CALL = 8;
 
 // Converts ASCII input to the 38-symbol OTA alphabet (0=null, 1-10='0'-'9',
@@ -640,12 +660,10 @@ static bool rade_text_ldpc_decode(rade_text_impl_t *obj, std::array<uint8_t, LDP
     // requiring this as well as CRC agreement adds a second, independent
     // filter against the exhaustive rotation search's larger hypothesis
     // count occasionally letting a spurious (misaligned or noise-induced)
-    // candidate slip past CRC's ~1-in-256 false-accept rate alone. (Since
-    // ldpc_decode() above is already capped at MAX_CONFIDENT_ITERATIONS,
-    // decodeResult.iterations can never exceed it -- this check is really
-    // just "did it converge at all", but is kept explicit/symmetric with
-    // the cap in case that ever changes.)
-    return decodeResult.converged && decodeResult.iterations <= MAX_CONFIDENT_ITERATIONS;
+    // candidate slip past CRC's ~1-in-256 false-accept rate alone. The
+    // decode above is capped at MAX_CONFIDENT_ITERATIONS, so converging at
+    // all means it converged within that many.
+    return decodeResult.converged;
 }
 
 // Attempts a decode of a single candidate 112-symbol window (in codeword
@@ -907,7 +925,7 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
 
         if (decoded && combinedOnly && obj->rx_combine_confirm)
         {
-            // Hold until the same block decodes again at the same alignment.
+            // Hold until the same block decodes again, codeword-aligned.
             int bi = fields.blockIndex;
             int elapsed = obj->rx_total_syms - obj->rx_confirm_sym[bi];
             bool confirmed =
@@ -992,7 +1010,11 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
 
     int numBlocks = std::max(1, (otaLen + RADE_TEXT_CHARS_PER_BLOCK - 1) / RADE_TEXT_CHARS_PER_BLOCK);
     numBlocks = std::min(numBlocks, RADE_TEXT_MAX_BLOCKS);
-    impl->tx_num_blocks = numBlocks;
+
+    // Encoded into a local copy first and published under txLock at the end,
+    // so the TX thread never streams a mix of the old and new message.
+    char txText[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
+    memset(txText, 0, sizeof(txText));
 
     for (int block = 0; block < numBlocks; block++)
     {
@@ -1034,7 +1056,7 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
         }
 
         // Interleave the bits together to enhance fading performance.
-        interleave_bits(&impl->tx_text[block][0], tmpbits, LDPC_TOTAL_SIZE_BITS);
+        interleave_bits(&txText[block][0], tmpbits, LDPC_TOTAL_SIZE_BITS);
 
         if (impl->enableStats && block == numBlocks - 1)
         {
@@ -1042,7 +1064,7 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
             float encoded[LDPC_TOTAL_SIZE_BITS];
             for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
             {
-                encoded[index] = impl->tx_text[block][index] ? -1.0f : 1.0f;
+                encoded[index] = txText[block][index] ? -1.0f : 1.0f;
             }
             lastEncodedLock.lock();
             memcpy(LastEncodedLDPC, encoded, sizeof(encoded));
@@ -1052,16 +1074,20 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
         char debugString[LDPC_TOTAL_SIZE_BITS + 1];
         for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
         {
-            debugString[index] = impl->tx_text[block][index] ? '1' : '0';
+            debugString[index] = txText[block][index] ? '1' : '0';
         }
         debugString[LDPC_TOTAL_SIZE_BITS] = 0;
         log_debug("generated bits (block %d/%d): %s", block, numBlocks, debugString);
     }
 
-    // Restart the streaming cursor so the newly generated message begins
-    // cleanly (at block 0) on the next call to rade_text_tx_next_symbol().
+    // Publish, restarting the streaming cursor so the newly generated message
+    // begins cleanly (at block 0) on the next call to rade_text_tx_next_symbol().
+    impl->txLock.lock();
+    memcpy(impl->tx_text, txText, sizeof(txText));
+    impl->tx_num_blocks = numBlocks;
     impl->tx_block_index = 0;
     impl->tx_symbol_index = 0;
+    impl->txLock.unlock();
 }
 
 float rade_text_tx_next_symbol(rade_text_t ptr)
@@ -1069,6 +1095,7 @@ float rade_text_tx_next_symbol(rade_text_t ptr)
     rade_text_impl_t *impl = (rade_text_impl_t *)ptr;
     assert(impl != NULL);
 
+    impl->txLock.lock();
     float sym = impl->tx_text[impl->tx_block_index][impl->tx_symbol_index] ? -1.0f : 1.0f;
 
     impl->tx_symbol_index++;
@@ -1077,6 +1104,7 @@ float rade_text_tx_next_symbol(rade_text_t ptr)
         impl->tx_symbol_index = 0;
         impl->tx_block_index = (impl->tx_block_index + 1) % impl->tx_num_blocks;
     }
+    impl->txLock.unlock();
 
     return sym;
 }

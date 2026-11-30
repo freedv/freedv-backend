@@ -43,6 +43,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -1419,6 +1420,80 @@ static bool test28_set_callback_concurrent_with_decode()
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 29: the callsign changes while the TX thread is streaming it
+// ---------------------------------------------------------------------------
+// rade_text_tx_next_symbol() runs on the real-time TX thread once per modem
+// frame; rade_text_generate_tx_string() on the application thread whenever the
+// callsign changes (freedv-gui does this when Settings change while running).
+// Both touch the object's TX blocks, block count and cursor, which txLock
+// guards; without it, -fsanitize=thread reports them here. The stream switches
+// between a one-block and a two-block message so the block count changes under
+// the reader too. Afterwards the stream has to be whole: one message, from
+// block 0.
+static bool test29_generate_concurrent_with_tx_stream()
+{
+    printf("=== Test 29: generate_tx_string concurrent with tx_next_symbol ===\n");
+
+    const char* callsigns[] = {"K6AQ", "VE3/KG6AOV/MM"};
+
+    rade_text_t tx = rade_text_create();
+    rade_text_t rx = rade_text_create();
+    assert(tx && rx);
+    rade_text_enable_stats_output(tx, 0);
+    rade_text_enable_stats_output(rx, 0);
+    rade_text_generate_tx_string(tx, callsigns[0], (int)strlen(callsigns[0]));
+
+    RxState state;
+    rade_text_set_rx_callback(rx, onTextRx, &state);
+
+    ulog_set_level(LOG_ERROR);
+
+    std::atomic<bool> generating{true};
+    std::thread generator([&]() {
+        for (int i = 0; i < 100; i++) {
+            const char* cs = callsigns[(i + 1) % 2];
+            rade_text_generate_tx_string(tx, cs, (int)strlen(cs));
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        generating.store(false, std::memory_order_release);
+    });
+
+    // Only pulling symbols here (no decoding), so the reads overlap as many of
+    // the writes as possible.
+    int streamed = 0;
+    float sink = 0.0f;
+    while (generating.load(std::memory_order_acquire)) {
+        sink += rade_text_tx_next_symbol(tx);
+        streamed++;
+    }
+    (void)sink;
+    generator.join();
+
+    // The last message generated was callsigns[0] (i == 99). Once nothing is
+    // changing it, the stream has to decode to exactly that.
+    rade_text_rx_reset(rx);
+    state.received.clear();
+    state.allReceived.clear();
+    state.callCount = 0;
+    int needed = symbolsNeededFor(callsigns[0]);
+    for (int i = 0; i < needed; i++) {
+        rade_text_rx_symbol(rx, rade_text_tx_next_symbol(tx));
+    }
+    ulog_set_level(LOG_TRACE);
+
+    bool ok = streamed > 0 && state.callCount >= 1;
+    for (auto& r : state.allReceived) {
+        if (r != callsigns[0]) ok = false;
+    }
+    printf("Streamed %d symbols during the switches; afterwards '%s' (%d callbacks): %s\n\n",
+           streamed, state.received.c_str(), state.callCount, ok ? "PASS" : "FAIL");
+
+    rade_text_destroy(tx);
+    rade_text_destroy(rx);
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1451,6 +1526,7 @@ int main()
     success &= test26_negative_strlength();
     success &= test27_generate_concurrent_with_decode();
     success &= test28_set_callback_concurrent_with_decode();
+    success &= test29_generate_concurrent_with_tx_stream();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;
