@@ -109,7 +109,11 @@ std::atomic<std::size_t> g_dequeuePos{0};
 std::atomic<bool>        g_ringReady{false};
 
 std::atomic<unsigned long> g_dropped{0};
-unsigned long              g_droppedReported = 0; // guarded by g_lifecycleMutex
+// Written by start() and by whichever thread runs drain(): the consumer while
+// it runs, stop() after joining it. Never two at once -- start() writes it
+// before creating the consumer thread and stop() only after joining it, and the
+// two of them are serialized by g_lifecycleMutex.
+unsigned long              g_droppedReported = 0;
 
 std::atomic<bool>       g_running{false};
 std::atomic<Semaphore*> g_sem{nullptr};
@@ -118,6 +122,22 @@ std::thread             g_consumer;
 // Serializes start() against stop(): both rewrite g_consumer and the ring, and
 // start() writes g_droppedReported while stop()'s drain reads it.
 std::mutex g_lifecycleMutex;
+
+// Producers inside ulog_async_enqueue(), counted from before its g_ringReady
+// check until after its signal(). stop() closes the gate and then waits for
+// this to reach zero, so no push is still in progress when it sweeps the ring
+// -- or when the next start()'s ringInit() resets it. A push that straddled
+// that reset would write the previous cycle's sequence number into a cell, and
+// every producer and the consumer reaching that cell afterwards would spin in
+// ringPush()/ringPop() forever.
+//
+// The gate store in stop() and the increment and gate load here are seq_cst:
+// each side writes one variable and then reads the other, and only seq_cst
+// guarantees that at least one of them sees the other's write. Either the
+// producer sees the gate closed and leaves, or stop() sees it counted and waits.
+std::atomic<int> g_enqueueInFlight{0};
+static_assert(std::atomic<int>::is_always_lock_free,
+              "the producer side must not take a libatomic lock");
 
 // True while the consumer is parked on the semaphore with nothing left to do,
 // i.e. its last drain() pass has fully returned (every fprintf completed). Used
@@ -891,18 +911,24 @@ extern "C" void ulog_async_stop(void)
     // g_ringReady check take ulog's synchronous path from here on, so the sweep
     // has a finite amount to do even while a thread floods the log -- and a
     // record logged from inside the sweep can no longer refeed the ring it is
-    // draining. A record from a producer that was already inside
-    // ulog_async_enqueue() when the gate shut stays queued and goes away with
-    // the next start()'s ringInit().
-    //
-    // g_sem deliberately stays allocated: a producer that had already passed
-    // that gate can still be on its way to signal() it, so freeing it here is a
-    // use-after-free, and a signal left over from this cycle only wakes the next
-    // consumer, which finds an empty ring.
-    g_ringReady.store(false, std::memory_order_release);
+    // draining.
+    g_ringReady.store(false, std::memory_order_seq_cst);
+
+    // Producers that passed the gate before it shut finish their push (it
+    // never blocks) before the sweep, so their records are emitted too, and
+    // none is still writing into the ring when the next start() resets it.
+    while (g_enqueueInFlight.load(std::memory_order_seq_cst) != 0)
+    {
+        std::this_thread::yield();
+    }
+
     while (drain(kDrainPass))
     {
     }
+
+    // g_sem deliberately stays allocated: ulog_async_flush() can still be
+    // signalling it from another thread, and a signal left over from this cycle
+    // only wakes the next consumer, which finds an empty ring.
 }
 
 extern "C" void ulog_async_flush(void)
@@ -945,7 +971,14 @@ extern "C" unsigned long ulog_async_dropped_count(void)
 extern "C" void ulog_async_enqueue(int level, const char* file, int line,
                                    const char* fmt, va_list args)
 {
-    if (!g_ringReady.load(std::memory_order_acquire))
+    // Counted for the whole call, every return included: see g_enqueueInFlight.
+    struct InFlight
+    {
+        InFlight() { g_enqueueInFlight.fetch_add(1, std::memory_order_seq_cst); }
+        ~InFlight() { g_enqueueInFlight.fetch_sub(1, std::memory_order_release); }
+    } inFlight;
+
+    if (!g_ringReady.load(std::memory_order_seq_cst))
     {
         g_dropped.fetch_add(1, std::memory_order_relaxed);
         return;
