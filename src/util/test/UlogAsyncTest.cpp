@@ -740,6 +740,78 @@ bool testEmptyPrecision()
     return result;
 }
 
+// start() and stop() are public entry points, so one thread can be restarting
+// the consumer while another is still logging -- or while a second thread runs
+// the other half of the restart at the same time. Untouched, the first stop()
+// never returns under a flooding producer (the consumer's drain pass goes on
+// forever, so it never re-checks g_running, and stop() waits on its join),
+// start() rewrites g_consumer and g_droppedReported against that stop(), and
+// stop() frees the semaphore a producer that already passed the g_ringReady
+// gate is on its way to signal. The flood is time-bounded so a regression
+// fails the call counts instead of hanging the run.
+bool testConcurrentStartStop()
+{
+    std::cout << "Test 17 (restart from one thread while another logs): ";
+
+    std::atomic<bool> flood{true};
+    std::atomic<int> churned{0};
+    std::atomic<int> stops{0};
+    std::atomic<int> starts{0};
+
+    captureStderr([&]() {
+        std::thread logger([&]() {
+            while (flood.load(std::memory_order_relaxed))
+            {
+                log_info("lifecycle churn %d", churned.fetch_add(1, std::memory_order_relaxed));
+            }
+        });
+        // Separate threads for the two calls: one thread calling stop() then
+        // start() is sequenced by that thread and races nothing.
+        std::thread stopper([&]() {
+            while (flood.load(std::memory_order_relaxed))
+            {
+                ulog_async_stop();
+                stops.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        std::thread starter([&]() {
+            while (flood.load(std::memory_order_relaxed))
+            {
+                ulog_async_start();
+                starts.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        flood.store(false, std::memory_order_relaxed);
+        stopper.join();
+        starter.join();
+        logger.join();
+        ulog_async_start(); // leave the consumer running for the tests after
+        ulog_async_flush();
+    });
+
+    // Every call has to return while the producer is still flooding, and the
+    // two lifecycle threads have to be kept off g_consumer, the ring and
+    // g_droppedReported at the same time.
+    int stopped = stops.load(std::memory_order_relaxed);
+    int started = starts.load(std::memory_order_relaxed);
+    bool result = (stopped >= 20) && (started >= 20) &&
+                  (churned.load(std::memory_order_relaxed) > 0);
+
+    std::string tail = captureStderr([&]() {
+        log_info("after churn %d", 1);
+        ulog_async_flush();
+    });
+    result &= contains(tail, "after churn 1");
+
+    std::cout << (result ? "PASS" : "FAIL")
+              << " (stops=" << stopped << " starts=" << started
+              << " churned=" << churned.load(std::memory_order_relaxed) << ")\n";
+    if (!result) std::cout << "---\n" << tail << "---\n";
+    return result;
+}
+
 } // namespace
 
 int main()
@@ -762,6 +834,7 @@ int main()
     result &= testCapBoundaryAppend();
     result &= testFlushPollBudgetExhaustion();
     result &= testEmptyPrecision();
+    result &= testConcurrentStartStop();
 
     return result ? 0 : -1;
 }

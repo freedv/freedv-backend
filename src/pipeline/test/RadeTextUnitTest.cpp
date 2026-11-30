@@ -41,6 +41,7 @@
 #include "../../util/logging/ulog.h"
 
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <climits>
 #include <cmath>
@@ -48,6 +49,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -1266,6 +1268,157 @@ static bool test26_negative_strlength()
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 27: the TX-text API and the RX decode running on different threads
+// ---------------------------------------------------------------------------
+// rade_text_generate_tx_string() is called on the application thread whenever
+// the on-air callsign changes; rade_text_rx_symbol() runs on the RX worker
+// thread. Both touch the process-wide LastEncodedLDPC/LastLDPCAsBits stats
+// arrays -- the writer stores what it just encoded, the reader compares what
+// it received against it. Without lastEncodedLock, -fsanitize=thread reports
+// the writer's copy and the reader's loop as a data race.
+static bool test27_generate_concurrent_with_decode()
+{
+    printf("=== Test 27: generate_tx_string concurrent with rx decode ===\n");
+
+    const char* rxSideCallsign = "K6AQ";
+    const char* txSideCallsigns[] = {"W1AW", "VK2TGP", "AA0ZZ", "N0CALL", "KA1BCD", "W4XYZ567"};
+
+    rade_text_t tx = rade_text_create();
+    rade_text_t rx = rade_text_create();
+    assert(tx && rx);
+
+    // Stats stay on (the default) on both: they're what reads and writes the
+    // shared arrays.
+    rade_text_generate_tx_string(tx, rxSideCallsign, (int)strlen(rxSideCallsign));
+    auto rxSyms = pullSymbols(tx, SWEEP_COMPLETE_SYMS);
+
+    RxState state;
+    rade_text_set_rx_callback(rx, onTextRx, &state);
+
+    // Both sides log per call; keep the test output readable.
+    ulog_set_level(LOG_ERROR);
+
+    std::atomic<bool> go{false};
+    std::atomic<bool> done{false};
+
+    std::thread generator([&]() {
+        while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+        while (!done.load(std::memory_order_acquire)) {
+            for (const char* cs : txSideCallsigns) {
+                rade_text_generate_tx_string(tx, cs, (int)strlen(cs));
+            }
+        }
+    });
+
+    go.store(true, std::memory_order_release);
+    bool decodeOk = true;
+    for (int i = 0; i < 50; i++) {
+        state.received.clear();
+        state.allReceived.clear();
+        state.callCount = 0;
+        rade_text_rx_reset(rx);
+        for (float sym : rxSyms) rade_text_rx_symbol(rx, sym);
+        if (state.callCount < 1) decodeOk = false;
+        for (auto& r : state.allReceived) {
+            if (r != rxSideCallsign) decodeOk = false;
+        }
+    }
+    done.store(true, std::memory_order_release);
+    generator.join();
+    ulog_set_level(LOG_TRACE);
+
+    printf("Decode while TX text changes: %s\n\n", decodeOk ? "PASS" : "FAIL");
+
+    rade_text_destroy(tx);
+    rade_text_destroy(rx);
+    return decodeOk;
+}
+
+// ---------------------------------------------------------------------------
+// Test 28: re-registering the RX callback while decodes are in flight
+// ---------------------------------------------------------------------------
+// rade_text_set_rx_callback()/rade_text_enable_stats_output() are public API on
+// a live object: an application can re-route received text at any time while
+// the RX worker thread is inside rade_text_rx_symbol(). The callback and its
+// user data are two fields written one after the other, so without
+// rxCallbackLock the reader could pair a new function with the previous state;
+// -fsanitize=thread reports both fields (and enableStats) against the reader.
+struct PairState
+{
+    int id;
+    std::atomic<int> hits{0};
+    std::atomic<bool> mismatched{false};
+};
+
+static void checkPairA(rade_text_t, const char* txt, int len, void* state)
+{
+    auto* s = static_cast<PairState*>(state);
+    if (s->id != 0 || std::string(txt, len) != "K6AQ") s->mismatched = true;
+    s->hits++;
+}
+
+static void checkPairB(rade_text_t, const char* txt, int len, void* state)
+{
+    auto* s = static_cast<PairState*>(state);
+    if (s->id != 1 || std::string(txt, len) != "K6AQ") s->mismatched = true;
+    s->hits++;
+}
+
+static bool test28_set_callback_concurrent_with_decode()
+{
+    printf("=== Test 28: set_rx_callback concurrent with rx decode ===\n");
+
+    const char* callsign = "K6AQ";
+
+    rade_text_t tx = rade_text_create();
+    rade_text_t rx = rade_text_create();
+    assert(tx && rx);
+
+    rade_text_enable_stats_output(tx, 0);
+    rade_text_generate_tx_string(tx, callsign, (int)strlen(callsign));
+    auto rxSyms = pullSymbols(tx, SWEEP_COMPLETE_SYMS);
+
+    PairState a{0};
+    PairState b{1};
+
+    ulog_set_level(LOG_ERROR);
+
+    std::atomic<bool> go{false};
+    std::atomic<bool> done{false};
+
+    std::thread reconfig([&]() {
+        while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+        while (!done.load(std::memory_order_acquire))
+        {
+            rade_text_set_rx_callback(rx, checkPairA, &a);
+            rade_text_enable_stats_output(rx, 0);
+            rade_text_set_rx_callback(rx, checkPairB, &b);
+            rade_text_enable_stats_output(rx, 1);
+        }
+    });
+
+    go.store(true, std::memory_order_release);
+    for (int i = 0; i < 200; i++) {
+        rade_text_rx_reset(rx);
+        for (float sym : rxSyms) rade_text_rx_symbol(rx, sym);
+    }
+    done.store(true, std::memory_order_release);
+    reconfig.join();
+    ulog_set_level(LOG_TRACE);
+
+    rade_text_set_rx_callback(rx, nullptr, nullptr);
+
+    bool ok = !a.mismatched.load() && !b.mismatched.load() &&
+              (a.hits.load() > 0) && (b.hits.load() > 0);
+    printf("Callback/state pairing: A=%d B=%d %s\n\n",
+           a.hits.load(), b.hits.load(), ok ? "PASS" : "FAIL");
+
+    rade_text_destroy(tx);
+    rade_text_destroy(rx);
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1296,6 +1449,8 @@ int main()
     success &= test24_string_shorter_than_strlength();
     success &= test25_valid_message_without_rx_callback();
     success &= test26_negative_strlength();
+    success &= test27_generate_concurrent_with_decode();
+    success &= test28_set_callback_concurrent_with_decode();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;

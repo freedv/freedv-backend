@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <assert.h>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -49,6 +50,7 @@
 #include "ldpc_code.h"
 #include "HRA_56_56.h"
 #include "../util/logging/ulog.h"
+#include "../util/audio_spin_mutex.h"
 
 using RadeTextLDPC = LDPCCode<56, 56>;
 
@@ -177,13 +179,26 @@ struct RadeTextBlockFields
 // rade_text_ldpc_decode()) -- a same-process loopback diagnostic only, so
 // for a multi-block message it's only representative while the window being
 // decoded happens to be that last block.
+//
+// Process-wide and reached from both sides: rade_text_generate_tx_string()
+// runs on the application thread whenever the transmitted callsign changes,
+// rade_text_ldpc_decode() reads it on the RX worker thread on every decode
+// attempt with stats on. A spin lock because the reader is a real-time thread
+// and both critical sections are short copies.
+static audio_spin_mutex lastEncodedLock;
 static float LastEncodedLDPC[LDPC_TOTAL_SIZE_BITS];
 static char LastLDPCAsBits[LDPC_TOTAL_SIZE_BITS];
+
+// The registered callback and its user data swap as one unit: rade_text_set_rx_callback()
+// runs on the application thread while the RX worker thread calls the callback.
+// A spin lock rather than one atomic pair -- a 16-byte std::atomic needs
+// libatomic, which this project does not link.
+static audio_spin_mutex rxCallbackLock;
 
 /* Internal definition of rade_text_t. */
 typedef struct RadeTextImpl
 {
-    on_text_rx_t text_rx_callback;
+    on_text_rx_t text_rx_callback;  // both guarded by rxCallbackLock
     void *callback_state;
 
     // TX streaming state: up to RADE_TEXT_MAX_BLOCKS interleaved codewords,
@@ -230,7 +245,7 @@ typedef struct RadeTextImpl
     int rx_asm_total_blocks; // -1 until a last_block-flagged block is seen
     bool rx_asm_delivered;   // whether this cycle's message has already fired the callback
 
-    int enableStats;
+    std::atomic<int> enableStats;  // lock-free: see the static_assert below
 
     // Per-instance decoder (owns its belief-propagation message buffers).
     RadeTextLDPC ldpc;
@@ -285,8 +300,8 @@ typedef struct RadeTextImpl
     }
 
     RadeTextImpl(const RadeTextImpl& rhs)
-        : text_rx_callback(rhs.text_rx_callback)
-        , callback_state(rhs.callback_state)
+        : text_rx_callback(nullptr)
+        , callback_state(nullptr)
         , tx_num_blocks(rhs.tx_num_blocks)
         , tx_block_index(rhs.tx_block_index)
         , tx_symbol_index(rhs.tx_symbol_index)
@@ -297,7 +312,7 @@ typedef struct RadeTextImpl
         , rx_sweep_winner(rhs.rx_sweep_winner)
         , rx_asm_total_blocks(rhs.rx_asm_total_blocks)
         , rx_asm_delivered(rhs.rx_asm_delivered)
-        , enableStats(rhs.enableStats)
+        , enableStats(rhs.enableStats.load())
         , ldpc(HRA_56_56)
         , rx_combine_enabled(rhs.rx_combine_enabled)
         , rx_total_syms(rhs.rx_total_syms)
@@ -315,11 +330,21 @@ typedef struct RadeTextImpl
         memcpy(inbound_pending_amps, rhs.inbound_pending_amps, sizeof(float) * LDPC_TOTAL_SIZE_BITS);
         memcpy(rx_asm_chars, rhs.rx_asm_chars, sizeof(rx_asm_chars));
         memcpy(rx_asm_received, rhs.rx_asm_received, sizeof(rx_asm_received));
+
+        // (Under the lock, like every other access to the pair.)
+        rxCallbackLock.lock();
+        text_rx_callback = rhs.text_rx_callback;
+        callback_state = rhs.callback_state;
+        rxCallbackLock.unlock();
     }
 
     RadeTextImpl(RadeTextImpl&&) noexcept = delete;
 
 } rade_text_impl_t;
+
+// The RX worker reads enableStats on every decode attempt, so it has to be
+// plain loads and stores: never a libatomic call that could take a lock.
+static_assert(std::atomic<int>::is_always_lock_free, "rade_text's enableStats must be lock-free");
 
 // Number of candidate rotations tried per rade_text_rx_symbol() call while a
 // sweep is in progress. At roughly 1ms per LDPC decode attempt, 8 per call
@@ -545,14 +570,23 @@ static bool rade_text_ldpc_decode(rade_text_impl_t *obj, std::array<uint8_t, LDP
     // Calculate raw BER. Only meaningful when this process also generated
     // the text being decoded (e.g. self-loopback testing), since
     // LastEncodedLDPC/LastLDPCAsBits reflect this process's own last TX.
+    // Snapshotted under the lock, so the stats below read one consistent
+    // generation rather than a half-overwritten one.
+    float lastEncodedLDPC[LDPC_TOTAL_SIZE_BITS];
+    char lastLDPCAsBits[LDPC_TOTAL_SIZE_BITS];
     int bitsRaw = 0;
     int errorsRaw = 0;
     if (obj->enableStats)
     {
+        lastEncodedLock.lock();
+        memcpy(lastEncodedLDPC, LastEncodedLDPC, sizeof(lastEncodedLDPC));
+        memcpy(lastLDPCAsBits, LastLDPCAsBits, sizeof(lastLDPCAsBits));
+        lastEncodedLock.unlock();
+
         for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
         {
             bitsRaw++;
-            int err = (LastEncodedLDPC[index] * obj->inbound_pending_syms[index]) < 0;
+            int err = (lastEncodedLDPC[index] * obj->inbound_pending_syms[index]) < 0;
             if (err)
             {
                 errorsRaw++;
@@ -575,7 +609,7 @@ static bool rade_text_ldpc_decode(rade_text_impl_t *obj, std::array<uint8_t, LDP
             for (int index = 0; index < LDPC_PAYLOAD_BITS; index++)
             {
                 bitsCoded++;
-                int err = LastLDPCAsBits[index] != decodeResult.message[index];
+                int err = lastLDPCAsBits[index] != decodeResult.message[index];
                 if (err)
                 {
                     errorsCoded++;
@@ -716,10 +750,18 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
 
     obj->rx_asm_delivered = true;
 
-    if (obj->text_rx_callback)
+    on_text_rx_t cbFn;
+    void *cbState;
+    rxCallbackLock.lock();
+    cbFn = obj->text_rx_callback;
+    cbState = obj->callback_state;
+    rxCallbackLock.unlock();
+    if (cbFn)
     {
         log_info("decodedStr: %s", decodedStr);
-        obj->text_rx_callback(obj, decodedStr, strlen(decodedStr), obj->callback_state);
+        // Called outside the lock: the callback is application code and may
+        // come back into the rade_text API.
+        cbFn(obj, decodedStr, strlen(decodedStr), cbState);
     }
 }
 
@@ -986,7 +1028,9 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
 
         if (block == numBlocks - 1)
         {
+            lastEncodedLock.lock();
             memcpy(LastLDPCAsBits, tmpbits, LDPC_TOTAL_SIZE_BITS);
+            lastEncodedLock.unlock();
         }
 
         // Interleave the bits together to enhance fading performance.
@@ -995,10 +1039,14 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
         if (impl->enableStats && block == numBlocks - 1)
         {
             // Copy floats into memory so we can compare them later (for BER calc).
+            float encoded[LDPC_TOTAL_SIZE_BITS];
             for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
             {
-                LastEncodedLDPC[index] = impl->tx_text[block][index] ? -1.0f : 1.0f;
+                encoded[index] = impl->tx_text[block][index] ? -1.0f : 1.0f;
             }
+            lastEncodedLock.lock();
+            memcpy(LastEncodedLDPC, encoded, sizeof(encoded));
+            lastEncodedLock.unlock();
         }
 
         char debugString[LDPC_TOTAL_SIZE_BITS + 1];
@@ -1038,8 +1086,10 @@ void rade_text_set_rx_callback(rade_text_t ptr, on_text_rx_t text_rx_fn, void *s
     rade_text_impl_t *impl = (rade_text_impl_t *)ptr;
     assert(impl != NULL);
 
+    rxCallbackLock.lock();
     impl->text_rx_callback = text_rx_fn;
     impl->callback_state = state;
+    rxCallbackLock.unlock();
 }
 
 void rade_text_enable_stats_output(rade_text_t ptr, int enable)

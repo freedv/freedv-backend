@@ -62,6 +62,7 @@ DefineUnitTest(PipelineResetTest)
 DefineUnitTest(LinkStepTest)
 DefineUnitTest(MuteStepTest)
 DefineUnitTest(ToneInterfererTest)
+DefineUnitTest(MinimalRealTimeHelperTest)
 
 DefineUnitTest(ldpc_decode)
 DefineUnitTest(ldpc_encode)

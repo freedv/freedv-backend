@@ -61,7 +61,11 @@ extern "C"
        encoded text loops continuously for as long as this is called. */
     float rade_text_tx_next_symbol(rade_text_t ptr);
 
-    /* Set text RX callback. */
+    /* Set text RX callback. Safe to call while RX is running, but it doesn't
+       wait for a callback already in progress: one the RX thread started just
+       before this call can still be running, with the previous function and
+       state, after it returns. So don't free the previous state until RX has
+       stopped. */
     void rade_text_set_rx_callback(rade_text_t ptr, on_text_rx_t text_rx_fn, void *state);
 
     /* Feed one soft-decision BPSK data symbol obtained from

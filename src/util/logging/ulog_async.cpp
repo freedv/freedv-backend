@@ -53,6 +53,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -108,11 +109,35 @@ std::atomic<std::size_t> g_dequeuePos{0};
 std::atomic<bool>        g_ringReady{false};
 
 std::atomic<unsigned long> g_dropped{0};
-unsigned long              g_droppedReported = 0; // consumer-only
+// Written by start() and by whichever thread runs drain(): the consumer while
+// it runs, stop() after joining it. Never two at once -- start() writes it
+// before creating the consumer thread and stop() only after joining it, and the
+// two of them are serialized by g_lifecycleMutex.
+unsigned long              g_droppedReported = 0;
 
 std::atomic<bool>       g_running{false};
 std::atomic<Semaphore*> g_sem{nullptr};
 std::thread             g_consumer;
+
+// Serializes start() against stop(): both rewrite g_consumer and the ring, and
+// start() writes g_droppedReported while stop()'s drain reads it.
+std::mutex g_lifecycleMutex;
+
+// Producers inside ulog_async_enqueue(), counted from before its g_ringReady
+// check until after its signal(). stop() closes the gate and then waits for
+// this to reach zero, so no push is still in progress when it sweeps the ring
+// -- or when the next start()'s ringInit() resets it. A push that straddled
+// that reset would write the previous cycle's sequence number into a cell, and
+// every producer and the consumer reaching that cell afterwards would spin in
+// ringPush()/ringPop() forever.
+//
+// The gate store in stop() and the increment and gate load here are seq_cst:
+// each side writes one variable and then reads the other, and only seq_cst
+// guarantees that at least one of them sees the other's write. Either the
+// producer sees the gate closed and leaves, or stop() sees it counted and waits.
+std::atomic<int> g_enqueueInFlight{0};
+static_assert(std::atomic<int>::is_always_lock_free,
+              "the producer side must not take a libatomic lock");
 
 // True while the consumer is parked on the semaphore with nothing left to do,
 // i.e. its last drain() pass has fully returned (every fprintf completed). Used
@@ -763,16 +788,32 @@ void emitRecord(const Record& rec)
                          static_cast<long>(rec.tvNsec), msg);
 }
 
-void drain()
+// A pass emits at most kDrainPass records and reports whether it hit that cap,
+// i.e. whether records may still be queued. The cap keeps a pass finite: with a
+// producer logging faster than the consumer can emit, the unbounded loop never
+// returned, so the consumer never re-checked g_running and ulog_async_stop()'s
+// join() waited forever. Passes run back to back while records remain, so
+// throughput is unchanged.
+constexpr std::size_t kDrainPass = 64;
+
+bool drain(std::size_t cap)
 {
     Record rec;
-    while (ringPop(rec))
+    std::size_t emitted = 0;
+    while (emitted < cap && ringPop(rec))
     {
         emitRecord(rec);
+        ++emitted;
     }
 
+    // Only once the pass has run the ring dry: a capped pass would otherwise
+    // summarize every kDrainPass records -- one WARN line per 64 emitted in the
+    // middle of a flood, which is also an extra render and fprintf competing
+    // with the drain. g_droppedReported still accumulates, so the total appears
+    // when the log quiets, as it did before the cap.
+    bool more = emitted == cap;
     unsigned long dropped = g_dropped.load(std::memory_order_relaxed);
-    if (dropped != g_droppedReported)
+    if (!more && dropped != g_droppedReported)
     {
         char msg[96];
         std::snprintf(msg, sizeof msg,
@@ -786,6 +827,7 @@ void drain()
                              msg);
         g_droppedReported = dropped;
     }
+    return more;
 }
 
 void consumerMain()
@@ -795,18 +837,20 @@ void consumerMain()
     Semaphore* sem = g_sem.load(std::memory_order_acquire);
     while (g_running.load(std::memory_order_acquire))
     {
-        drain();
+        bool more = drain(kDrainPass);
 
         // Mark idle only once drain() has fully returned, so a flusher that
         // observes (ring empty && idle) knows every record's fprintf is done.
         g_consumerIdle.store(true, std::memory_order_release);
-        if (sem != nullptr)
+        if (!more && sem != nullptr)
         {
             sem->waitFor(100); // ms; also a periodic safety drain
         }
         g_consumerIdle.store(false, std::memory_order_release);
     }
-    drain(); // final sweep
+
+    // No final sweep here: ulog_async_stop() sweeps after joining us, and an
+    // unbounded sweep here would block that join just the same.
 }
 
 } // namespace
@@ -825,6 +869,8 @@ extern "C" bool ulog_async_is_active(void)
 
 extern "C" void ulog_async_start(void)
 {
+    std::lock_guard<std::mutex> lock(g_lifecycleMutex);
+
     bool expected = false;
     if (!g_running.compare_exchange_strong(expected, true))
     {
@@ -834,9 +880,12 @@ extern "C" void ulog_async_start(void)
     g_droppedReported = g_dropped.load(std::memory_order_relaxed);
 
     // Publish the semaphore before the ring is marked ready so a producer that
-    // observes g_ringReady already has something to signal.
-    Semaphore* sem = new Semaphore();
-    g_sem.store(sem, std::memory_order_release);
+    // observes g_ringReady already has something to signal. It is allocated
+    // once and never freed: see ulog_async_stop().
+    if (g_sem.load(std::memory_order_acquire) == nullptr)
+    {
+        g_sem.store(new Semaphore(), std::memory_order_release);
+    }
 
     ringInit(); // sets g_ringReady last
 
@@ -846,6 +895,8 @@ extern "C" void ulog_async_start(void)
 
 extern "C" void ulog_async_stop(void)
 {
+    std::lock_guard<std::mutex> lock(g_lifecycleMutex);
+
     bool expected = true;
     if (!g_running.compare_exchange_strong(expected, false))
     {
@@ -862,14 +913,28 @@ extern "C" void ulog_async_stop(void)
         g_consumer.join();
     }
 
-    // The consumer did a final sweep before exiting, but ulog_async_is_active()
-    // still routed callers here until now; catch anything that landed in the
-    // ring after that sweep before we close the door.
-    drain();
+    // Close the gate before sweeping: callers that have not yet reached the
+    // g_ringReady check take ulog's synchronous path from here on, so the sweep
+    // has a finite amount to do even while a thread floods the log -- and a
+    // record logged from inside the sweep can no longer refeed the ring it is
+    // draining.
+    g_ringReady.store(false, std::memory_order_seq_cst);
 
-    g_sem.store(nullptr, std::memory_order_release);
-    delete sem;
-    g_ringReady.store(false, std::memory_order_release);
+    // Producers that passed the gate before it shut finish their push (it
+    // never blocks) before the sweep, so their records are emitted too, and
+    // none is still writing into the ring when the next start() resets it.
+    while (g_enqueueInFlight.load(std::memory_order_seq_cst) != 0)
+    {
+        std::this_thread::yield();
+    }
+
+    while (drain(kDrainPass))
+    {
+    }
+
+    // g_sem deliberately stays allocated: ulog_async_flush() can still be
+    // signalling it from another thread, and a signal left over from this cycle
+    // only wakes the next consumer, which finds an empty ring.
 }
 
 extern "C" void ulog_async_flush(void)
@@ -912,7 +977,14 @@ extern "C" unsigned long ulog_async_dropped_count(void)
 extern "C" void ulog_async_enqueue(int level, const char* file, int line,
                                    const char* fmt, va_list args)
 {
-    if (!g_ringReady.load(std::memory_order_acquire))
+    // Counted for the whole call, every return included: see g_enqueueInFlight.
+    struct InFlight
+    {
+        InFlight() { g_enqueueInFlight.fetch_add(1, std::memory_order_seq_cst); }
+        ~InFlight() { g_enqueueInFlight.fetch_sub(1, std::memory_order_release); }
+    } inFlight;
+
+    if (!g_ringReady.load(std::memory_order_seq_cst))
     {
         g_dropped.fetch_add(1, std::memory_order_relaxed);
         return;
