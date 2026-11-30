@@ -80,6 +80,13 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+// Defined by every program linking fdv_audio_pipeline (RADEReceiveStep.cpp and
+// RADETransmitStep.cpp declare them extern). This one uses neither step, but
+// GNU ld can still pull RADEReceiveStep.o out of the archive -- to resolve a
+// std::string member it happens to define -- and then needs these.
+std::string utRxFeatureFile;
+std::string utTxFeatureFile;
+
 static constexpr float FS = RADE_MODEM_SAMPLE_RATE;
 static constexpr int NB_FEATURES = 36; // NB_TOTAL_FEATURES
 static constexpr int CODEWORD_SYMS = 112; // LDPC(112,56)
