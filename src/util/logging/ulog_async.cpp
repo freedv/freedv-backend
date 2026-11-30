@@ -806,8 +806,14 @@ bool drain(std::size_t cap)
         ++emitted;
     }
 
+    // Only once the pass has run the ring dry: a capped pass would otherwise
+    // summarize every kDrainPass records -- one WARN line per 64 emitted in the
+    // middle of a flood, which is also an extra render and fprintf competing
+    // with the drain. g_droppedReported still accumulates, so the total appears
+    // when the log quiets, as it did before the cap.
+    bool more = emitted == cap;
     unsigned long dropped = g_dropped.load(std::memory_order_relaxed);
-    if (dropped != g_droppedReported)
+    if (!more && dropped != g_droppedReported)
     {
         char msg[96];
         std::snprintf(msg, sizeof msg,
@@ -821,7 +827,7 @@ bool drain(std::size_t cap)
                              msg);
         g_droppedReported = dropped;
     }
-    return emitted == cap;
+    return more;
 }
 
 void consumerMain()
