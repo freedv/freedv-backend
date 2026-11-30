@@ -424,8 +424,19 @@ bool testConfigRaceWithConsumer()
         // this loop runs, so it can miss the window entirely (locks == 0). The
         // transitions still race the consumer's reads either way -- ThreadSanitizer
         // needs no timing overlap.
+        //
+        // The burst of flips after it is what tests the (function, arg) capture
+        // in lock()/unlock(): an unbalanced pair only happens when the hook
+        // changes while the consumer is between the two, which a lone flip per
+        // millisecond rarely hits. ThreadSanitizer can't see that -- it isn't a
+        // data race -- so only the balanced-count checks below catch it.
         ulog_set_lock(countingLock, &lockState);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int flip = 0; flip < 1000; flip++)
+        {
+            ulog_set_lock(nullptr, &lockState);
+            ulog_set_lock(countingLock, &lockState);
+        }
         ulog_set_lock(nullptr, &lockState);
     }, [&]() { return lockState.locks.load() > 0; });
     // Two threads may legitimately bracket two different lines at the same time,
