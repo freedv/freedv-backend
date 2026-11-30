@@ -6,6 +6,7 @@
 // Every test restores the default configuration before returning.
 
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -361,22 +362,38 @@ bool testEventToCstrEdges()
 // plain (non-atomic) fields -- ulog.quiet, ulog.lock_function/lock_arg and
 // ulog.update_prefix_function -- are reported as data races against the
 // consumer's reads.
-void churnWhileMutating(const char* tag, const std::function<void()>& mutate)
+//
+// The overlap has to be real: logging 1500 lines flat out fills the async ring
+// in microseconds, drops most of them, and is done before the consumer has
+// emitted any, so the mutations ran against nothing. The producer is paced so
+// the consumer keeps up, and the churn lasts until at least 1500 lines are
+// logged and `exercised` says the consumer has been seen running with the
+// configuration being changed (or 10 s have passed, for the checks to report).
+void churnWhileMutating(const char* tag, const std::function<void()>& mutate,
+                        const std::function<bool()>& exercised = []() { return true; })
 {
-    std::atomic<bool> producerDone{false};
+    std::atomic<bool> stop{false};
+    std::atomic<int> logged{0};
     std::thread producer([&]() {
-        for (int i = 0; i < 1500; i++)
+        for (int i = 0; !stop.load(std::memory_order_relaxed); i++)
         {
             log_warn("%s churn %d", tag, i);
+            logged.store(i + 1, std::memory_order_relaxed);
+            if (i % 32 == 31)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
-        producerDone.store(true, std::memory_order_relaxed);
     });
 
-    while (!producerDone.load(std::memory_order_relaxed))
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while ((logged.load(std::memory_order_relaxed) < 1500 || !exercised()) &&
+           std::chrono::steady_clock::now() < deadline)
     {
         mutate();
     }
 
+    stop.store(true, std::memory_order_relaxed);
     producer.join();
 }
 
@@ -401,7 +418,7 @@ bool testConfigRaceWithConsumer()
         // the hook itself unless the log is quiesced first.
         ulog_set_lock(countingLock, &lockState);
         ulog_set_lock(nullptr, &lockState);
-    });
+    }, [&]() { return lockState.locks.load() > 0; });
     // Two threads may legitimately bracket two different lines at the same time,
     // so only the net counts: a torn (function, arg) pair leaves a lock or an
     // unlock without its partner. Flush first -- the consumer still has records

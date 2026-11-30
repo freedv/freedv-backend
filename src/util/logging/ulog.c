@@ -57,6 +57,17 @@ typedef _Atomic(ulog_PrefixFn) ulog_prefixfn_t;
 #define ULOG_PREFIX_LOAD()  atomic_load_explicit(&ulog.update_prefix_function, memory_order_acquire)
 #define ULOG_PREFIX_STORE(v) atomic_store_explicit(&ulog.update_prefix_function, (v), memory_order_release)
 #endif
+// Every atomic here must be lock-free, so that it's plain loads and stores (no
+// libatomic lock, which the real-time threads that log mustn't take). Function
+// pointers have no _LOCK_FREE macro of their own; on every target FreeDV builds
+// for they're the size of an object pointer, which ATOMIC_POINTER_LOCK_FREE covers.
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "ulog's atomic level must be lock-free");
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "ulog's atomic quiet flag must be lock-free");
+_Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "ulog's atomic hooks must be lock-free");
+_Static_assert(sizeof(ulog_LockFn) == sizeof(void *), "ulog's lock hook must be pointer-sized to be lock-free");
+#if FEATURE_CUSTOM_PREFIX
+_Static_assert(sizeof(ulog_PrefixFn) == sizeof(void *), "ulog's prefix hook must be pointer-sized to be lock-free");
+#endif
 #else
 typedef int ulog_level_t;
 #define ULOG_LEVEL_LOAD()   (ulog.level)
@@ -518,10 +529,13 @@ static void unlock(ulog_LockPair pair) {
 /// @brief  Sets the lock function and user data
 void ulog_set_lock(ulog_LockFn function, void *lock_arg) {
     // Each field is atomic, so reading one while another thread writes it is no
-    // longer undefined. The pair still can't be swapped atomically: a thread
-    // that is mid-log may pair this hook with the previous argument. Callers
-    // therefore change only the hook while other threads may be logging (keep
-    // lock_arg the same, or quiesce the log first).
+    // longer undefined. The pair still can't be swapped atomically. lock()
+    // loads the hook (acquire) and then the argument, and the argument is
+    // stored first here, so a thread that sees the new hook also sees the new
+    // argument. But one that loads the hook just before this call can still
+    // load the new argument, pairing the previous hook with this argument.
+    // Callers therefore change only the hook while other threads may be
+    // logging (keep lock_arg the same, or quiesce the log first).
     if (function != NULL) {
         ULOG_LOCKARG_STORE(lock_arg);
         ULOG_LOCKFN_STORE(function);

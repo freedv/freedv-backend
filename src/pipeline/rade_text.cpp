@@ -86,7 +86,7 @@ typedef struct RadeTextImpl
     RADE_COMP inbound_pending_syms[LDPC_TOTAL_SIZE_BITS / 2];
     float inbound_pending_amps[LDPC_TOTAL_SIZE_BITS / 2];
 
-    std::atomic<int> enableStats;
+    std::atomic<int> enableStats;  // lock-free: see the static_assert below
 
     int unusedEooBitCount;
     int unusedEooErrCount;
@@ -106,8 +106,8 @@ typedef struct RadeTextImpl
     }
 
     RadeTextImpl(const RadeTextImpl& rhs)
-        : text_rx_callback(rhs.text_rx_callback)
-        , callback_state(rhs.callback_state)
+        : text_rx_callback(nullptr)
+        , callback_state(nullptr)
         , tx_text_index(rhs.tx_text_index)
         , tx_text_length(rhs.tx_text_length)
         , enableStats(rhs.enableStats.load())
@@ -117,11 +117,21 @@ typedef struct RadeTextImpl
         memcpy(tx_text, rhs.tx_text, LDPC_TOTAL_SIZE_BITS);
         memcpy(inbound_pending_syms, rhs.inbound_pending_syms, sizeof(RADE_COMP) * LDPC_TOTAL_SIZE_BITS / 2);
         memcpy(inbound_pending_amps, rhs.inbound_pending_amps, sizeof(float) * LDPC_TOTAL_SIZE_BITS / 2);
+
+        // (Under the lock, like every other access to the pair.)
+        rxCallbackLock.lock();
+        text_rx_callback = rhs.text_rx_callback;
+        callback_state = rhs.callback_state;
+        rxCallbackLock.unlock();
     }
 
     RadeTextImpl(RadeTextImpl&&) noexcept = delete;
 
 } rade_text_impl_t;
+
+// The RX worker reads enableStats on every received EOO, so it has to be plain
+// loads and stores: never a libatomic call that could take a lock.
+static_assert(std::atomic<int>::is_always_lock_free, "rade_text's enableStats must be lock-free");
 
 // 6 bit character set for text field use:
 // 0: ASCII null
