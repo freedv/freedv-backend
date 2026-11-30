@@ -40,6 +40,17 @@
 
 #include "HRA_56_56.h"
 
+// The edge count is a compile-time constant (the number of ones in H_a) so the
+// per-thread decoder scratch below needs no dynamic initialization and no
+// allocation on the real-time path. LDPCGraph's constructor asserts they agree.
+static constexpr int E = [] {
+    int n = 0;
+    for (int i = 0; i < 56; i++)
+        for (int j = 0; j < 112; j++)
+            n += HRA_56_56[i][j] != 0;
+    return n;
+}();
+
 // ---- Tanner graph built from H = [H_a | H_b] ----
 struct LDPCGraph {
     struct Edge { int check, var; };
@@ -60,6 +71,7 @@ struct LDPCGraph {
         for (int i = 0; i < 56; i++)
             for (int j = 0; j < 112; j++)
                 if (HRA_56_56[i][j]) add(i, j);
+        assert((int)edges.size() == E);
     }
 };
 
@@ -78,14 +90,14 @@ static float phi(float x)
     return std::log((expx + 1.0f) / (expx - 1.0f));
 }
 
-static const int E = (int)graph.edges.size();
-
 // Per-thread, not file-scope: two threads decode at once (the RX worker plus
 // anything else decoding -- a second rade_text_t on the application thread, or
 // two RX pipelines), and sharing one message array silently corrupts both
-// decodes. thread_local rather than a plain local so the real-time RX path
-// doesn't allocate on every call.
-static thread_local std::vector<float> m_vc(E), m_cv(E, 0.0f);
+// decodes. Fixed-size thread_local rather than std::vector: a thread_local
+// vector is dynamically initialized and mallocs the first time any thread
+// reaches it, which is a blocking call on the real-time RX path (and is what
+// RTSan flags). Both arrays are fully written before use.
+static thread_local float m_vc[E], m_cv[E];
 
 LDPCDecodeResult ldpc_decode(const RADE_COMP* syms,
                               const float*    amplitudes,
