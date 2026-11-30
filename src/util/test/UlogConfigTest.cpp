@@ -407,6 +407,7 @@ bool testConfigRaceWithConsumer()
     // stderr, and a redirect active when the race is reported swallows it.
     churnWhileMutating("quiet", []() {
         ulog_set_quiet(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         ulog_set_quiet(false);
     });
 
@@ -416,7 +417,15 @@ bool testConfigRaceWithConsumer()
         // (new function, old argument) pair can't be ruled out by two
         // independent atomics, so ulog_set_lock() only supports changing
         // the hook itself unless the log is quiesced first.
+        //
+        // The dwell between installing and removing it matters: back to back,
+        // the hook is visible for a few nanoseconds per pass, and on a runner
+        // where stderr is slow the consumer only emits a few dozen lines while
+        // this loop runs, so it can miss the window entirely (locks == 0). The
+        // transitions still race the consumer's reads either way -- ThreadSanitizer
+        // needs no timing overlap.
         ulog_set_lock(countingLock, &lockState);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         ulog_set_lock(nullptr, &lockState);
     }, [&]() { return lockState.locks.load() > 0; });
     // Two threads may legitimately bracket two different lines at the same time,
@@ -432,6 +441,7 @@ bool testConfigRaceWithConsumer()
     memset(&tmBuf, 0, sizeof(tmBuf));
     churnWhileMutating("prefix", [&]() {
         ulog_set_prefix_fn(testPrefix);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         // Renders on this thread through the same print_prefix() the consumer
         // is in, so both write the prefix text at once.
         char out[256];
