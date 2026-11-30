@@ -173,6 +173,11 @@ void* MinimalTxRxThread::Entry()
     reportStats_();
 #endif // defined(ENABLE_PROCESSING_STATS)
 
+    // The pipeline owns the transmit step whose pointer getTxNNomModemSamples()
+    // caches; clear it first so the getter falls back instead of reading the
+    // step this deletes.
+    txStep_.store(nullptr, std::memory_order_release);
+
     // Force pipeline to delete itself when we're done with the thread.
     pipeline_ = nullptr;
     
