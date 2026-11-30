@@ -156,9 +156,9 @@ private:
     bool deferReset_;
     rade_text_t radeText_;
     std::thread thread_;
-    // Set by the worker thread when it builds the TX pipeline and read by the
-    // application thread through getTxNNomModemSamples(), so it's atomic:
-    // null until then, and always null on an RX thread.
+    // Set by the worker thread when it builds the TX pipeline and cleared
+    // before it deletes it; only the worker dereferences it. Null on an RX
+    // thread.
     std::atomic<RADETransmitStep*> txStep_;
     std::atomic<signed char> snr_;
     std::atomic<int> sync_;

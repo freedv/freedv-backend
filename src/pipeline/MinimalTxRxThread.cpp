@@ -58,15 +58,15 @@ static const float TxScaleFactor_ = 2.0;
 
 int MinimalTxRxThread::getTxNNomModemSamples() const
 {
-    // txStep_ exists only on a TX thread, and only once that thread's worker
-    // has built the pipeline, so the UI thread can ask before it's there (or
-    // of an RX thread). The step's figure depends only on rade_, so work it
-    // out the same way then: the bare EOO length would be 200 ms short (the
+    // Worked out from rade_ alone, never through txStep_: the step belongs to
+    // the worker's pipeline, which the worker deletes as it exits, so an
+    // application thread that loaded the pointer just before that would read
+    // freed memory -- clearing txStep_ first doesn't close that window. The
+    // step's own figure is this same one (eooLengthInSamples() is
+    // EooLengthInSamples(dv_)), and it's needed before the step exists and on
+    // an RX thread anyway. The bare EOO length would be 200 ms short (the
     // silence after the EOO), and a FIFO sized from it too small.
-    auto txStep = txStep_.load(std::memory_order_acquire);
-    return std::max(rade_n_tx_out(rade_),
-                    txStep != nullptr ? txStep->eooLengthInSamples()
-                                      : RADETransmitStep::EooLengthInSamples(rade_));
+    return std::max(rade_n_tx_out(rade_), RADETransmitStep::EooLengthInSamples(rade_));
 }
 
 int MinimalTxRxThread::getRxNumSpeechSamples() const
@@ -96,8 +96,8 @@ void MinimalTxRxThread::initializePipeline_()
         pipeline_->appendPipelineStep(rnnoiseStep);
         pipeline_->appendPipelineStep(agcStep);
         pipeline_->appendPipelineStep(txStep);
-        // Published once, before the pipeline that uses it can run: the UI
-        // thread reads it through getTxNNomModemSamples().
+        // Kept for the worker's own use (restartVocoder() at end of over); no
+        // other thread reads it.
         txStep_.store(txStep, std::memory_order_release);
         
         auto levelAdjustStep = new LevelAdjustStep(outputSampleRate_, +[]() FREEDV_NONBLOCKING { return TxScaleFactor_; });
@@ -172,6 +172,9 @@ void* MinimalTxRxThread::Entry()
 #if defined(ENABLE_PROCESSING_STATS)
     reportStats_();
 #endif // defined(ENABLE_PROCESSING_STATS)
+
+    // The pipeline owns the transmit step; don't leave a dangling pointer to it.
+    txStep_.store(nullptr, std::memory_order_release);
 
     // Force pipeline to delete itself when we're done with the thread.
     pipeline_ = nullptr;

@@ -198,7 +198,15 @@ PskReporter::~PskReporter()
         }
     }
 
-    if (recordList_.size() > 0)
+    bool hasRecords = false;
+    {
+        // recordList_ is otherwise only touched under recordListMutex_, which
+        // reportCommon_() takes again below.
+        std::unique_lock<std::mutex> lock(recordListMutex_);
+        hasRecords = recordList_.size() > 0;
+    }
+
+    if (hasRecords)
     {
         reportCommon_();
     }
