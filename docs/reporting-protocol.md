@@ -41,6 +41,15 @@ Implemented in `src/pipeline/rade_text.cpp`. This is the mechanism RADE uses to 
 station's callsign (or other short text) alongside voice, robustly enough to survive HF
 channel conditions, without needing a separate "end of over" gap.
 
+This section describes **RADEV2**'s scheme, which streams the text in RADE V2's data
+symbols for the whole over. RADEV1 sent the callsign differently — once per over, in the
+end-of-over frame — through an earlier `rade_text` API that this one replaces, and the
+two modems don't decode each other's signals in the first place, so a RADEV1 station's
+callsign isn't received by a RADEV2 station or vice versa.
+
+Functions are named below rather than cited by line number; search `rade_text.cpp` for
+them.
+
 ### 1.1 High-level shape
 
 * A string (typically a callsign, possibly compound, e.g. `VE3/KG6AOV/MM`) is converted
@@ -59,8 +68,7 @@ channel conditions, without needing a separate "end of over" gap.
 ### 1.2 Character alphabet (38 symbols)
 
 Only characters that can appear in a callsign are supported
-(`convert_string_to_ota_chars_()` / `convert_ota_chars_to_string_()`,
-`rade_text.cpp:244-308`):
+(`convert_string_to_ota_chars_()` / `convert_ota_chars_to_string_()`):
 
 | OTA value | Meaning |
 |---|---|
@@ -74,8 +82,7 @@ Any other input character is silently dropped.
 ### 1.3 Packing 8 characters into 42 bits
 
 `RADE_TEXT_CHARS_PER_BLOCK = 8` characters are packed as a single base-38 integer
-rather than 6 fixed bits/character (`pack_chars_base38_()` / `unpack_chars_base38_()`,
-`rade_text.cpp:310-334`):
+rather than 6 fixed bits/character (`pack_chars_base38_()` / `unpack_chars_base38_()`):
 
 ```
 acc = 0
@@ -90,7 +97,8 @@ overhead below while still fitting 8 characters in one block.
 ### 1.4 56-bit LDPC message payload layout
 
 Each block's LDPC(112,56) **input** (the 56 systematic/message bits, before parity is
-computed) is laid out as (`rade_text.cpp:54-97`):
+computed) is laid out as (the `RADE_TEXT_*_BIT_OFFSET` constants near the top of
+`rade_text.cpp`):
 
 | Field | Bits | Offset | Notes |
 |---|---|---|---|
@@ -101,7 +109,7 @@ computed) is laid out as (`rade_text.cpp:54-97`):
 | reserved | 3 | 53 | always 0 |
 
 All multi-bit fields are packed **LSB-first** (`set_bits_lsb_first_()` /
-`get_bits_lsb_first_()`, `rade_text.cpp:336-358`): bit 0 of the field's value goes into
+`get_bits_lsb_first_()`): bit 0 of the field's value goes into
 the lowest bit offset.
 
 A message longer than 8 characters (e.g. a compound callsign) is split across up to 4
@@ -111,16 +119,22 @@ per message. The 2-bit `block_index` "for free" supports 4 blocks even though a 
 
 ### 1.5 LDPC(112,56) encode/decode
 
-Defined in `src/pipeline/ldpc_encode.{h,cpp}` and `src/pipeline/ldpc_decode.{h,cpp}`,
-using the `HRA_56_56` parity-check matrix, `H = [H_a | H_b]` (56×112) where `H_b` is
+Implemented by the `LDPCCode<56, 56>` class template in `src/pipeline/ldpc_code.h`, of
+which each `rade_text_t` owns one (the free functions in `ldpc_encode.{h,cpp}` and
+`ldpc_decode.{h,cpp}` wrap the same code and are used by the tests), using the
+`HRA_56_56` parity-check matrix, `H = [H_a | H_b]` (56×112) where `H_b` is
 lower-bidiagonal:
 
-* **Encode** (`ldpc_encode()`): systematic — the 112-bit codeword is `[s | p]` where `s`
+* **Encode** (`LDPCCode::encode()`): systematic — the 112-bit codeword is `[s | p]` where `s`
   is the 56 message bits verbatim, and parity `p` is solved by forward substitution:
   `r = H_a * s (mod 2)`, then `p[0] = r[0]`, `p[i] = r[i] XOR p[i-1]` for `i = 1..55`.
-* **Decode** (`ldpc_decode()`): soft-decision sum-product belief propagation over BPSK
-  symbols. BPSK mapping: bit `0 → +amplitude`, bit `1 → -amplitude`; LLR = `2 · amplitude
-  · received_symbol / noise_var`. A decode is only accepted by `rade_text.cpp` if it
+* **Decode** (`LDPCCode::decode()`): soft-decision sum-product belief propagation over
+  BPSK symbols. BPSK mapping: bit `0 → +amplitude`, bit `1 → -amplitude`. The receiver
+  normalizes each symbol to unit amplitude and passes its amplitude alongside, and the
+  channel LLR is `2 · rel_amp² · symbol / noise_var`, where `rel_amp` is the symbol's
+  amplitude divided by the mean amplitude across all 112 (`LDPCCode::linearLogMap()`):
+  one factor restores the symbol's scale, the other weights it by its fading confidence.
+  A decode is only accepted by `rade_text.cpp` if it
   converges (all parity checks satisfied) within `MAX_CONFIDENT_ITERATIONS = 10`
   iterations — a genuinely aligned codeword at workable SNR converges fast, so requiring
   *fast* convergence (not just eventual convergence) is a second, independent filter
@@ -128,7 +142,7 @@ lower-bidiagonal:
 
 ### 1.6 CRC-8 framing check
 
-`calculateBlockCRC_()` (`rade_text.cpp:360-393`) computes an 8-bit CRC over 9 bytes:
+`calculateBlockCRC_()` computes an 8-bit CRC over 9 bytes:
 
 ```
 buf[0]   = block_index | (last_block ? 0x4 : 0)
@@ -155,7 +169,7 @@ all-zero framing byte.
 ### 1.7 Interleaving
 
 After LDPC encoding, the 112 codeword bits are bit-interleaved before transmission
-(`interleave_bits()` / `deinterleave_syms()`, `rade_text.cpp:395-412`), using a simple
+(`interleave_bits()` / `deinterleave_syms()`), using a simple
 block interleaver with stride `INTERLEAVER_B = 37`:
 
 ```
@@ -169,16 +183,17 @@ letting them cluster, which belief propagation handles much better.
 
 ### 1.8 Transmit path
 
-`rade_text_generate_tx_string(ptr, str, strlength)` (`rade_text.cpp:761-835`):
+`rade_text_generate_tx_string(ptr, str, strlength)`:
 
 1. Converts `str` to OTA alphabet symbols (§1.2), splits into 1–4 blocks of 8 characters
    each (dropping trailing zero-padding).
 2. For each block: computes the CRC (§1.6), assembles the 56-bit payload (§1.4), runs it
-   through `ldpc_encode()` (§1.5), then interleaves the 112-bit codeword (§1.7) into
-   `tx_text[block]`.
-3. Resets the streaming cursor to block 0, symbol 0.
+   through the LDPC encoder (§1.5), then interleaves the 112-bit codeword (§1.7).
+3. Swaps the new blocks in and resets the streaming cursor to block 0, symbol 0, under a
+   per-object spin lock, since it normally runs on the application thread while the TX
+   thread is streaming the previous message.
 
-`rade_text_tx_next_symbol(ptr)` (`rade_text.cpp:837-852`) is called **once per RADE
+`rade_text_tx_next_symbol(ptr)` is called **once per RADE
 modem frame** by the caller (bit `1 → -1.0`, bit `0 → +1.0`) and advances one bit at a
 time through the current block's 112 interleaved bits, then cycles to the next block
 (wrapping modulo `tx_num_blocks`) — this repeats indefinitely for as long as the caller
@@ -186,7 +201,7 @@ keeps pulling symbols, i.e. for as long as the station is transmitting.
 
 ### 1.9 Receive path
 
-`rade_text_rx_symbol(ptr, sym)` (`rade_text.cpp:642-744`) is called once per successful
+`rade_text_rx_symbol(ptr, sym)` is called once per successful
 demodulated symbol. It maintains a 112-symbol circular buffer of the most recent
 received soft symbols. Because the transmitter never pauses between codewords, this
 buffer is *always* some cyclic rotation of a true codeword — the receiver just doesn't
@@ -205,12 +220,42 @@ know the rotation offset when it starts listening.
   window on every new symbol (this is also what handles resynchronization if noise
   causes the initial sweep to fail).
 * A successfully decoded, CRC-valid block is folded into per-message reassembly state
-  (`rade_text_ingest_block_()`, `rade_text.cpp:573-628`): `block_index == 0` always
+  (`rade_text_ingest_block_()`): `block_index == 0` always
   (re)starts a fresh reassembly (the only available signal that a new pass through the
   transmitter's block cycle has begun, since a receiver may join mid-cycle). Once every
   block up to the one flagged `last_block` has been seen, the full string is
   reconstructed and delivered exactly once per cycle via the callback registered with
   `rade_text_set_rx_callback()`.
+
+**Receive combining** (on by default; `rade_text_enable_rx_combining()`). The
+transmitter repeats its block cycle back to back, so the symbol received at time *k*
+carries the same bit as the one at *k + P*, where *P* is the cycle length (112 × the
+number of blocks). The receiver keeps one accumulator per possible cycle length — 1 to 4
+blocks, since the count isn't known until something decodes — and adds each received
+symbol into position *k mod P* of each, so repeated copies add up coherently: signal
+linearly, noise in power. Each position decays by `RADE_TEXT_COMBINE_DECAY = 0.7` every
+time it's rewritten, so a changed message or a burst of garbage ages out; at that decay
+the steady-state gain equals about 5.7 equally weighted copies.
+
+* Each accumulator's most recent 112 positions line up with the raw sliding window, so
+  they become codeword-aligned at the same moments and need no separate rotation search.
+  When the raw window doesn't decode, the receiver tries the same window in each
+  accumulator that holds at least `RADE_TEXT_COMBINE_MIN_COPIES = 2` copies, shortest
+  cycle first, and stops at the first success.
+* Every combined window is one more decode hypothesis with CRC-8's ~1/256 chance of a
+  false accept, so combining raises the false-decode rate on pure noise from about 0.5 to
+  about 0.8 per hour in simulation.
+* Optionally (off by default; `rade_text_enable_rx_combine_confirm()`), a block that only
+  an accumulator decoded is held until the same block — same index, `last_block` flag and
+  characters — decodes again a whole number of codewords later, within
+  `RADE_TEXT_COMBINE_CONFIRM_WINDOW` (2 × 448) symbols. That restores the no-combining
+  false-decode rate at the cost of up to ~1 dB and one more codeword of latency near
+  threshold.
+
+**Loss of sync.** `rade_text_rx_reset()` discards all of this — the sliding window, any
+sweep in progress, the accumulators and partial reassembly — and must be called whenever
+the modem loses sync, because the position within the transmitter's cycle is unknown
+afterwards and old symbols would otherwise be combined with new ones at the wrong offset.
 
 ### 1.10 Wiring it up
 
@@ -219,13 +264,18 @@ already live inside this repo's own RADE pipeline steps, not in the application:
 `RADETransmitStep.cpp` calls `rade_tx_set_data_symbol(dv_,
 rade_text_tx_next_symbol(textPtr_))` once per TX frame, and `RADEReceiveStep.cpp` calls
 `rade_text_rx_symbol(textPtr_, dataSym)` once per successfully demodulated data symbol.
-An application built on top of this repo (e.g. `freedv-gui`) only needs to:
+`RADEReceiveStep` also calls `rade_text_rx_reset()` itself when it sees sync drop (§1.9);
+an application that drives `rade_text_rx_symbol()` directly instead of through that step
+has to do the same. Combining is on and confirmation off unless the application changes
+them. An application built on top of this repo's pipeline (e.g. `freedv-gui`) only needs
+to:
 
 ```c
 rade_text_t rt = rade_text_create();
 rade_text_set_rx_callback(rt, my_on_text_rx, my_state);
 
-// Whenever the callsign to transmit changes (e.g. user edits it in settings):
+// Whenever the callsign to transmit changes (e.g. user edits it in settings) --
+// safe while the TX thread is streaming:
 rade_text_generate_tx_string(rt, callsign, strlen(callsign));
 
 // -> my_on_text_rx(rt, decoded_str, len, my_state) is invoked automatically
@@ -514,7 +564,7 @@ exactly one JSON object as the UDP payload (`UdpReporter::addReceiveRecord()`,
 |---|---|---|
 | `type` | string | Always the literal `"fdv_callsign"` — a receiver can use this to distinguish this payload from other UDP traffic that might land on the same port. |
 | `version` | int | Message schema version, currently always `1` (`JSON_MESSAGE_VERSION`, `UdpReporter.h:75`). Bump expected if the schema changes. |
-| `timestamp` | string | UTC timestamp of the report, ISO-8601 `YYYY-MM-DDTHH:MM:SSZ` (`std::gmtime`/`strftime`, `UdpReporter.cpp:82-87`). |
+| `timestamp` | string | UTC timestamp of the report, ISO-8601 `YYYY-MM-DDTHH:MM:SSZ` (`gmtime_r`/`gmtime_s` then `strftime`, in `UdpReporter::addReceiveRecord()`). |
 | `callsign` | string | The received callsign, exactly as passed to `addReceiveRecord()` (e.g. as decoded via the RADE reliable-text channel in §1, or via another mode's equivalent). |
 | `mode` | string | The FreeDV mode string in use, e.g. `"RADEV1"`, `"700D"`, `"2020"`. |
 | `snr` | int | Signal-to-noise ratio in dB, as a signed byte widened to a JSON integer. |
