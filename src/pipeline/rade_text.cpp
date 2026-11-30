@@ -276,10 +276,15 @@ static int rade_text_ldpc_decode(rade_text_impl_t *obj, char *dest, float meanAm
     float lastEncodedLDPC[LDPC_TOTAL_SIZE_BITS];
     char lastLDPCAsBits[LDPC_TOTAL_SIZE_BITS];
 
+    // One load, not two: enableStats is atomic and rade_text_enable_stats_output()
+    // runs on the application thread, so the two blocks below could disagree and
+    // leave lastEncodedLDPC/lastLDPCAsBits unset while still being read.
+    const int stats = obj->enableStats;
+
     // Calculate raw BER.
     int bitsRaw = 0;
     int errorsRaw = 0;
-    if (obj->enableStats)
+    if (stats)
     {
         lastEncodedLock.lock();
         memcpy(lastEncodedLDPC, LastEncodedLDPC, sizeof(lastEncodedLDPC));
@@ -316,7 +321,7 @@ static int rade_text_ldpc_decode(rade_text_impl_t *obj, char *dest, float meanAm
 
     auto decodeResult = ldpc_decode(obj->inbound_pending_syms, obj->inbound_pending_amps, sigma2);
 
-    if (obj->enableStats)
+    if (stats)
     {
         // Calculate coded BER.
         int bitsCoded = 0;
