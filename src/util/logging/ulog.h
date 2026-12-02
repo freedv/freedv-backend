@@ -197,6 +197,10 @@ int ulog_event_to_cstr(ulog_Event *ev, char *out, size_t out_size);
 /// @param topic - Topic name
 /// @param message - Message format string
 /// @param ... - Format arguments
+#if defined(__GNUC__) || defined(__clang__)
+// Lets the compiler check every log_*() call's arguments against its format.
+__attribute__((format(printf, 5, 6)))
+#endif
 void ulog_log(int level, const char *file, int line, const char *topic, const char *message, ...);
 
 #ifdef ULOG_ASYNC

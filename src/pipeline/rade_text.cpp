@@ -915,8 +915,11 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
         // symbol (and thus one RX callback per cycle, as without
         // combining). Shorter periods go first since they've accumulated
         // more copies.
+        // Read once: the application can toggle it while this attempt runs,
+        // and the attempt should use one setting throughout.
+        const bool combineEnabled = obj->rx_combine_enabled.load();
         bool combinedOnly = false;
-        for (int b = 0; !decoded && obj->rx_combine_enabled && b < RADE_TEXT_MAX_BLOCKS; b++)
+        for (int b = 0; !decoded && combineEnabled && b < RADE_TEXT_MAX_BLOCKS; b++)
         {
             int period = (b + 1) * LDPC_TOTAL_SIZE_BITS;
             if (obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)

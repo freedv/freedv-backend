@@ -62,18 +62,18 @@ void AudioPipeline::dumpSetup() const
 {
     auto stepSize = pipelineSteps_.size();
     log_debug("Start at SR %d", getInputSampleRate());
-    log_debug("Number of pipeline steps: %d", stepSize);
+    log_debug("Number of pipeline steps: %zu", stepSize);
     for (size_t index = 0; index < stepSize; index++)
     {
         if (resamplers_[index] != nullptr)
         {
-            log_debug("  Step %d: resample %d to %d", index, resamplers_[index]->getInputSampleRate(), resamplers_[index]->getOutputSampleRate());
+            log_debug("  Step %zu: resample %d to %d", index, resamplers_[index]->getInputSampleRate(), resamplers_[index]->getOutputSampleRate());
         }
         else
         {
-            log_debug("  Step %d: no resampler", index);
+            log_debug("  Step %zu: no resampler", index);
         }
-        log_debug("  Step %d: input SR %d, output SR %d", index, pipelineSteps_[index]->getInputSampleRate(), pipelineSteps_[index]->getOutputSampleRate());
+        log_debug("  Step %zu: input SR %d, output SR %d", index, pipelineSteps_[index]->getInputSampleRate(), pipelineSteps_[index]->getOutputSampleRate());
     }
     if (resultSampler_ != nullptr)
     {
