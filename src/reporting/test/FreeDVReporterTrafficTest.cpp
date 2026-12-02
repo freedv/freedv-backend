@@ -1107,6 +1107,11 @@ bool testRefusedCallsignFallsBackToViewing()
         R"("rx_only":true,"connect_time":"t0"})"));
     result &= CHECK(log.waitFor("user_connect s1 K6AQ DM12 2.0 rx_only t0"));
 
+    // Acknowledge the viewer connection, so what follows is gated by the
+    // reporting decision and not merely by not being connected yet.
+    result &= CHECK(server.sendEvent("connection_successful", "{}"));
+    result &= CHECK(log.waitFor("connection_successful"));
+
     // ...and nothing of ours is reported.
     server.skipped.clear();
     reporter.freqChange(27555000);
@@ -1115,6 +1120,10 @@ bool testRefusedCallsignFallsBackToViewing()
     result &= CHECK(!server.expectEvent("freq_change", auth, 500));
     result &= CHECK(server.skipped.empty());
     result &= CHECK((log.count("reporting_refused") == 1));
+
+    // ...and the app asking for a fresh connection is the way back to reporting.
+    reporter.connect();
+    result &= CHECK(reporter.isValidForReporting());
 
     return report(result);
 }

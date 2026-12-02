@@ -169,7 +169,9 @@ std::string SocketIoClient::connectErrorMessage_(const char* ptr, int length)
         yyjson_val* msg = yyjson_is_obj(root) ? yyjson_obj_get(root, "message") : root;
         if (yyjson_is_str(msg))
         {
-            message = yyjson_get_str(msg);
+            // get_len, not just get_str: a \u0000 in the reason ends the
+            // former, not the string.
+            message.assign(yyjson_get_str(msg), yyjson_get_len(msg));
         }
         yyjson_doc_free(doc);
     }

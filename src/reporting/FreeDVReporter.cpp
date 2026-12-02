@@ -345,6 +345,11 @@ void FreeDVReporter::onConnectError_(std::string const& message)
 
 void FreeDVReporter::connect_()
 {        
+    // An explicit connect() is the app asking again -- new callsign, or the
+    // server simply having a bad day -- so the next connection asks to report
+    // once more; the automatic retries in between stay viewer-only.
+    reportingRefused_.store(false, std::memory_order_relaxed);
+
     // Connect and send initial info.
     yyjson_mut_doc* authDoc = createAuthDoc_();
 
@@ -462,10 +467,17 @@ void FreeDVReporter::onFreeDVReporterConnectionSuccessful_(yyjson_val* msgParams
         onConnectionSuccessfulFn_();
     }
 
+    // A station the server refused is connected as a viewer: report nothing of
+    // ours, whatever we replayed before the refusal.
+    if (reportingRefused_.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     // Send initial data now that we're fully connected to the server.
     // This was originally done right on socket.io connect, but on some
     // machines this caused the built-in FreeDV Reporter client to be
-    // unhappy. 	
+    // unhappy.
     if (hidden_)
     {
         hideFromViewImpl_();

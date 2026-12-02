@@ -523,6 +523,9 @@ bool test11ConnectErrorReason()
     result &= (Driver::connectErrorMessage("\"" + reason + "\"") == reason);
     result &= (Driver::connectErrorMessage("/admin,{\"message\":\"" + reason + "\"}") == reason);
 
+    // An escaped NUL inside the reason is part of it, not the end of it.
+    result &= (Driver::connectErrorMessage("{\"message\":\"a\\u0000b\"}") == std::string("a\0b", 3));
+
     // No reason, or none we can read.
     result &= (Driver::connectErrorMessage("").empty());
     result &= (Driver::connectErrorMessage("{}").empty());
