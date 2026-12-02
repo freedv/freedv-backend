@@ -563,17 +563,49 @@ bool testUnawaitedSendCopiesItsBuffers()
     return report(result);
 }
 
+// Whether a socket without SO_REUSEADDR can bind 127.0.0.1 on this port, i.e.
+// whether nothing has it bound any more.
+bool udpPortFree(int port)
+{
+    int fd = testOpenSocket(AF_INET, SOCK_DGRAM);
+    if (fd < 0)
+    {
+        return false;
+    }
+    struct sockaddr_in in;
+    memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    in.sin_port = htons(port);
+    bool ok = bind(fd, (struct sockaddr*)&in, sizeof(in)) == 0;
+    testCloseSocket(fd);
+    return ok;
+}
+
 // ~UdpHandler drains what is queued, so an un-awaited open() can recreate the
 // socket and its receive thread there, after the destructor's close has run.
 // The destructor has to close again afterwards: ~thread on the still-joinable
-// receiveThread_ would abort the process. There is no CHECK because the failure
-// mode is that abort.
+// receiveThread_ would abort the process, and otherwise the socket stays bound.
 bool testUnawaitedOpenIsClosedOnTeardown()
 {
     std::cout << "Test 11 (un-awaited open() is closed by the destructor): ";
 
-    Semaphore gate;
+    int port = -1;
+    {
+        Listener probe;      // finds a free port, and frees it again
+        port = probe.port();
+    }
+    bool result = CHECK(port > 0);
 
+    // The check below can tell a bound port from a free one.
+    {
+        TestUdpHandler handler;
+        handler.open("127.0.0.1", port).wait();
+        result &= CHECK(!udpPortFree(port));
+    }
+    result &= CHECK(udpPortFree(port));
+
+    Semaphore gate;
     std::thread releaser([&]() {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         gate.signal();
@@ -581,11 +613,12 @@ bool testUnawaitedOpenIsClosedOnTeardown()
     {
         GateHandler handler;
         handler.enqueueGate(gate);            // park the worker thread
-        handler.open("127.0.0.1", 0);       // binds, starts receiveThread_; never awaited
+        handler.open("127.0.0.1", port);      // binds, starts receiveThread_; never awaited
     }   // the drain runs openImpl_() here, then the destructor closes it
     releaser.join();
 
-    return report(true);
+    result &= CHECK(udpPortFree(port));
+    return report(result);
 }
 } // namespace
 
@@ -598,8 +631,8 @@ int main(int, char**)
     result &= testBindToMulticastGroup();
     result &= testIpv6Multicast();
     result &= testBadAddresses();
-    result &= testUnawaitedOpenIsClosedOnTeardown();
     result &= testUnawaitedSendCopiesItsBuffers();
+    result &= testUnawaitedOpenIsClosedOnTeardown();
 #if !defined(_WIN32)
     result &= testSocketExhaustion();
 #endif // !defined(_WIN32)

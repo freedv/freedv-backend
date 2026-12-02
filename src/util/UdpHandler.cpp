@@ -90,18 +90,19 @@ UdpHandler::~UdpHandler()
 
 std::future<void> UdpHandler::open(const char* host, int port, const char* sendIp, int sendPort)
 {
-    host_ = host;
-    port_ = port;
-    
     std::shared_ptr<std::promise<void>> prom = std::make_shared<std::promise<void> >();
     auto fut = prom->get_future();
     
-    // The task runs on the worker thread, so it owns its copy of the caller's
-    // address hint: the future may be ignored, and the argument may be a
-    // temporary long before the task gets here.
+    // The task runs on the worker thread, so it owns its copies of the
+    // caller's strings: the future may be ignored, and the arguments may be
+    // temporaries long before the task gets here. host_ and port_ are set
+    // there too, since the worker reads them in tasks still ahead of this one.
+    std::string hostCopy(host);
     auto sendIpCopy = sendIp != nullptr ? std::make_shared<std::string>(sendIp) : nullptr;
 
-    enqueue_([this, prom, sendIpCopy, sendPort]() {
+    enqueue_([this, prom, hostCopy, port, sendIpCopy, sendPort]() {
+        host_ = hostCopy;
+        port_ = port;
         openImpl_(sendIpCopy ? sendIpCopy->c_str() : nullptr, sendPort);
         prom->set_value();
     });
