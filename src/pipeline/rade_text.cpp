@@ -262,14 +262,17 @@ typedef struct RadeTextImpl
     // rx_combine_acc[b] accumulates with period (b + 1) *
     // LDPC_TOTAL_SIZE_BITS; rx_combine_idx[b] is its next write position.
     // rx_total_syms counts symbols since the last reset, saturating.
-    bool rx_combine_enabled;
+    // The two flags below are toggled by rade_text_enable_rx_combining() and
+    // rade_text_enable_rx_combine_confirm() on the application thread and read
+    // on the RX worker, so they are atomic for the same reason enableStats is.
+    std::atomic<bool> rx_combine_enabled;
     float rx_combine_acc[RADE_TEXT_MAX_BLOCKS][RADE_TEXT_COMBINE_MAX_PERIOD];
     int rx_combine_idx[RADE_TEXT_MAX_BLOCKS];
     int rx_total_syms;
 
     // Confirmation of combined-only decodes (see
     // RADE_TEXT_COMBINE_CONFIRM_WINDOW), tracked per block index.
-    bool rx_combine_confirm;
+    std::atomic<bool> rx_combine_confirm;
     bool rx_confirm_pending[RADE_TEXT_MAX_BLOCKS];
     RadeTextBlockFields rx_confirm_fields[RADE_TEXT_MAX_BLOCKS];
     int rx_confirm_sym[RADE_TEXT_MAX_BLOCKS];
@@ -322,9 +325,9 @@ typedef struct RadeTextImpl
         , rx_asm_delivered(rhs.rx_asm_delivered)
         , enableStats(rhs.enableStats.load())
         , ldpc(HRA_56_56)
-        , rx_combine_enabled(rhs.rx_combine_enabled)
+        , rx_combine_enabled(rhs.rx_combine_enabled.load())
         , rx_total_syms(rhs.rx_total_syms)
-        , rx_combine_confirm(rhs.rx_combine_confirm)
+        , rx_combine_confirm(rhs.rx_combine_confirm.load())
     {
         memcpy(rx_combine_acc, rhs.rx_combine_acc, sizeof(rx_combine_acc));
         memcpy(rx_combine_idx, rhs.rx_combine_idx, sizeof(rx_combine_idx));
@@ -359,9 +362,11 @@ typedef struct RadeTextImpl
 
 } rade_text_impl_t;
 
-// The RX worker reads enableStats on every decode attempt, so it has to be
-// plain loads and stores: never a libatomic call that could take a lock.
-static_assert(std::atomic<int>::is_always_lock_free, "rade_text's enableStats must be lock-free");
+// The RX worker reads enableStats on every decode attempt and the combining
+// flags on the path behind it, so all of them have to be plain loads and
+// stores: never a libatomic call that could take a lock.
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free,
+              "rade_text's atomics must be lock-free");
 
 // Number of candidate rotations tried per rade_text_rx_symbol() call while a
 // sweep is in progress. A decode attempt that doesn't converge -- 111 of

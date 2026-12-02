@@ -199,5 +199,10 @@ void ThreadedObject::waitForAllTasksComplete_()
         lk.lock();
     }
 
-    suppressEnqueue_.store(false, std::memory_order_relaxed);
+    // suppressEnqueue_ is deliberately left set: from here on the object
+    // refuses new tasks for the rest of its life. A task accepted after a
+    // destructor's drain would be run by ~ThreadedObject's own drain, i.e.
+    // after the derived object has already been destroyed -- TcpConnection-
+    // Handler's reconnect timer and UdpHandler's un-awaited send() are exactly
+    // that shape.
 }

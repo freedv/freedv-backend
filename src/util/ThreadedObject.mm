@@ -90,5 +90,7 @@ void ThreadedObject::waitForAllTasksComplete_()
         std::this_thread::sleep_for(10ms);
     }
 
-    suppressEnqueue_.store(false, std::memory_order_relaxed);
+    // suppressEnqueue_ is deliberately left set: a task accepted after this
+    // point would be dispatched on a queue that ~ThreadedObject is about to
+    // release, against an object that is already being destroyed.
 }

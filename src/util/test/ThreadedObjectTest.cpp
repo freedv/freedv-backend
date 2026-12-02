@@ -269,8 +269,9 @@ bool testEnqueueSuppressedWhileWaiting()
 {
     std::cout << "Test 7 (enqueue is suppressed while another thread waits for tasks): ";
 
-    // While waitForAllTasksComplete_() is spinning, new enqueues are dropped:
-    // the object is on its way out, so nothing may be added behind the wait.
+    // While waitForAllTasksComplete_() is spinning, new enqueues are dropped,
+    // and the suppression stays on once it returns: the object is on its way
+    // out, so nothing may be added behind the wait.
     auto tracker = std::make_shared<Tracker>();
     Semaphore hold;
     std::atomic<bool> started{false};
@@ -298,12 +299,12 @@ bool testEnqueueSuppressedWhileWaiting()
         hold.signal();
         waiter.join();
 
-        obj.enqueue([&]() { probesRun++; }); // suppression is cleared once the wait returned
+        obj.enqueue([&]() { probesRun++; }); // still dropped: the wait latches
         obj.waitAll();
     }
 
     bool result = CHECK(started.load());
-    result &= CHECK(probesRun == 1);
+    result &= CHECK(probesRun == 0);
     result &= CHECK(tracker->violations == 0);
     return report(result);
 }
@@ -384,6 +385,68 @@ bool testTimeoutEnqueueUnderContention()
     return report(result);
 }
 
+// Destroys the way TcpConnectionHandler does: the derived destructor waits
+// for the tasks, then its own members go away before ~ThreadedObject runs.
+// ready is signalled inside that window so a second thread can try one last
+// enqueue in it.
+class LateEnqueueObject : public ThreadedObject
+{
+public:
+    LateEnqueueObject(std::shared_ptr<Tracker> tracker, Semaphore& ready)
+        : ThreadedObject("LateEnqueueObject")
+        , tracker_(std::move(tracker))
+        , ready_(ready)
+    {
+    }
+
+    virtual ~LateEnqueueObject()
+    {
+        waitForAllTasksComplete_();
+        tracker_->destroyed = true;
+        ready_.signal();
+        std::this_thread::sleep_for(100ms); // the derived members going away
+    }
+
+    void enqueueLate(std::function<void()> fn) { enqueue_(std::move(fn)); }
+
+private:
+    std::shared_ptr<Tracker> tracker_;
+    Semaphore& ready_;
+};
+
+bool testEnqueueAfterWaitIsNotRun()
+{
+    std::cout << "Test 10 (no task starts once the destructor's wait returned): ";
+
+    // The drain in the derived destructor is the last thing standing between a
+    // task and a destroyed object: ~ThreadedObject waits for whatever is
+    // queued and the object thread runs it. Until the drain latched
+    // suppressEnqueue_, a thread enqueueing in the window after it returned
+    // (a reconnect timer firing, an un-awaited send()) had its task executed
+    // on an object whose derived part was already gone.
+    auto tracker = std::make_shared<Tracker>();
+    Semaphore ready;
+    std::atomic<int> lateRan{0};
+
+    std::thread late;
+    {
+        LateEnqueueObject obj(tracker, ready);
+        late = std::thread([&]() {
+            // Wakes inside ~LateEnqueueObject, after its drain returned: the
+            // storage is still alive, the derived part is on its way out.
+            ready.wait();
+            obj.enqueueLate([&]() {
+                if (tracker->destroyed) tracker->violations++;
+                lateRan++;
+            });
+        });
+    }
+    late.join();
+
+    bool result = CHECK(lateRan == 0);
+    result &= CHECK(tracker->violations == 0);
+    return report(result);
+}
 } // namespace
 
 int main(int, char**)
@@ -402,6 +465,7 @@ int main(int, char**)
     result &= testEnqueueSuppressedWhileWaiting();
     result &= testLongWaitWarnsButFinishes();
     result &= testTimeoutEnqueueUnderContention();
+    result &= testEnqueueAfterWaitIsNotRun();
 
     return result ? 0 : -1;
 }

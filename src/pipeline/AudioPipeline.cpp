@@ -71,7 +71,7 @@ void AudioPipeline::dumpSetup() const
         }
         else
         {
-            log_debug("  Step %d: no resampler");
+            log_debug("  Step %d: no resampler", index);
         }
         log_debug("  Step %d: input SR %d, output SR %d", index, pipelineSteps_[index]->getInputSampleRate(), pipelineSteps_[index]->getOutputSampleRate());
     }
