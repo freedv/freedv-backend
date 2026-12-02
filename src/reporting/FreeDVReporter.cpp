@@ -66,6 +66,7 @@ FreeDVReporter::FreeDVReporter(std::string hostname, std::string callsign, std::
     assert(sioClient_ != nullptr);
 
     isFullyConnected_.store(false, std::memory_order_relaxed);
+    reportingRefused_.store(false, std::memory_order_relaxed);
 }
 
 FreeDVReporter::~FreeDVReporter()
@@ -91,6 +92,7 @@ FreeDVReporter::~FreeDVReporter()
         onAboutToShowSelfFn_ = nullptr;
     
         onRecvEndFn_ = nullptr;
+        onReportingRefusedFn_ = nullptr;
     }
     
     delete sioClient_;
@@ -279,14 +281,19 @@ void FreeDVReporter::setRecvEndFn(RecvEndFn fn)
     onRecvEndFn_ = std::move(fn);
 }
 
-bool FreeDVReporter::isValidForReporting()
+void FreeDVReporter::setReportingRefusedFn(ReportingRefusedFn fn)
 {
-    return callsign_ != "" && gridSquare_ != "";
+    std::unique_lock<std::mutex> lk(objMutex_);
+    onReportingRefusedFn_ = std::move(fn);
 }
 
-void FreeDVReporter::connect_()
-{        
-    // Connect and send initial info.
+bool FreeDVReporter::isValidForReporting()
+{
+    return callsign_ != "" && gridSquare_ != "" && !reportingRefused_.load(std::memory_order_acquire);
+}
+
+yyjson_mut_doc* FreeDVReporter::createAuthDoc_()
+{
     yyjson_mut_doc* authDoc = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val* authData = yyjson_mut_obj(authDoc);
     yyjson_mut_doc_set_root(authDoc, authData);
@@ -307,6 +314,41 @@ void FreeDVReporter::connect_()
     }
 
     yyjson_mut_obj_add_int(authDoc, authData, "protocol_version", FREEDV_REPORTER_PROTOCOL_VERSION);
+    return authDoc;
+}
+
+void FreeDVReporter::onConnectError_(std::string const& message)
+{
+    // Only a refused *reporting* connection is ours to handle: the server
+    // checks nothing for viewers, so anything else is left to the retry.
+    if (!isValidForReporting())
+    {
+        return;
+    }
+
+    log_warn("FreeDV Reporter refused to let %s report (%s); viewing only from now on",
+             callsign_.c_str(), message.empty() ? "no reason given" : message.c_str());
+    reportingRefused_.store(true, std::memory_order_release);
+
+    // Runs on the client's thread before it closes the connection, so the
+    // retry that follows already connects as a viewer.
+    sioClient_->setAuthDictionary(createAuthDoc_()); // frees the doc
+
+    std::unique_lock<std::mutex> lk(objMutex_);
+    if (onReportingRefusedFn_)
+    {
+        onReportingRefusedFn_(message);
+    }
+}
+
+void FreeDVReporter::connect_()
+{        
+    // Connect and send initial info.
+    yyjson_mut_doc* authDoc = createAuthDoc_();
+
+    sioClient_->setOnConnectErrorFn([this](std::string const& message) {
+        onConnectError_(message);
+    });
     
     sioClient_->setOnRecvEndFn([&]() {
         std::unique_lock<std::mutex> lk(objMutex_);

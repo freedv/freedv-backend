@@ -50,6 +50,7 @@ SocketIoClient::~SocketIoClient()
     enqueue_([this]() {
         onConnectFn_ = nullptr;
         onDisconnectFn_ = nullptr;
+        onConnectErrorFn_ = nullptr;
         eventFnMap_.clear();
     });
     
@@ -140,6 +141,39 @@ void SocketIoClient::setOnDisconnectFn(OnConnectionStateChangeFn fn)
     enqueue_([this, fn = std::move(fn)]() {
         onDisconnectFn_ = fn;
     });
+}
+
+void SocketIoClient::setOnConnectErrorFn(OnConnectErrorFn fn)
+{
+    enqueue_([this, fn = std::move(fn)]() {
+        onConnectErrorFn_ = fn;
+    });
+}
+
+std::string SocketIoClient::connectErrorMessage_(const char* ptr, int length)
+{
+    // The payload is optionally a namespace ("/name,"), then the reason: an
+    // object with a "message" field (protocol 5) or a bare string (protocol 4).
+    std::string payload(ptr, length);
+    if (!payload.empty() && payload[0] == '/')
+    {
+        auto comma = payload.find(',');
+        payload = comma == std::string::npos ? std::string() : payload.substr(comma + 1);
+    }
+
+    std::string message;
+    yyjson_doc* doc = yyjson_read(payload.c_str(), payload.size(), 0);
+    if (doc != nullptr)
+    {
+        yyjson_val* root = yyjson_doc_get_root(doc);
+        yyjson_val* msg = yyjson_is_obj(root) ? yyjson_obj_get(root, "message") : root;
+        if (yyjson_is_str(msg))
+        {
+            message = yyjson_get_str(msg);
+        }
+        yyjson_doc_free(doc);
+    }
+    return message;
 }
 
 void SocketIoClient::onConnect_()
@@ -376,7 +410,14 @@ void SocketIoClient::handleSocketIoMessage_(char* ptr, int length)
         }
         case '4':
         {
-            // error connecting to namespace, close connection and retry
+            // error connecting to namespace: the server refused us. Say why,
+            // then close the connection and retry.
+            std::string message = connectErrorMessage_(ptr + 1, length - 1);
+            log_warn("socket.io connection refused: %s", message.empty() ? "(no reason given)" : message.c_str());
+            if (onConnectErrorFn_)
+            {
+                onConnectErrorFn_(message);
+            }
             disconnect();
             break;
         }

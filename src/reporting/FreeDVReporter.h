@@ -86,6 +86,11 @@ public:
     // Finished receiving multiple messages
     using RecvEndFn = std::function<void()>;
 
+    // The server refused to let us report (e.g. it didn't accept the
+    // callsign). The argument is the server's reason, possibly empty. From
+    // then on this object reconnects to view the other stations only.
+    using ReportingRefusedFn = std::function<void(std::string)>;
+
     FreeDVReporter(std::string hostname, std::string callsign, std::string gridSquare, std::string software, bool rxOnly, bool writeOnly = false, bool useSecureConnection = false);
     virtual ~FreeDVReporter();
 
@@ -116,10 +121,12 @@ public:
     void setAboutToShowSelfFn(AboutToShowSelfFn fn);
 
     void setRecvEndFn(RecvEndFn fn);
+    void setReportingRefusedFn(ReportingRefusedFn fn);
     
     void hideFromView();
     void showOurselves();
 
+    // Whether we have what reporting needs and the server hasn't refused it.
     bool isValidForReporting();
     
 private:
@@ -133,6 +140,10 @@ private:
     // the atomic itself only needs relaxed. (Kept atomic rather than a plain bool
     // to keep tooling like TSan happy about the lock-free-looking accessors.)
     std::atomic<bool> isFullyConnected_;
+
+    // Set once the server refuses a reporting connection: we then connect
+    // to view only, and report nothing.
+    std::atomic<bool> reportingRefused_;
     
     SocketIoClient* sioClient_;
     std::string hostname_;
@@ -163,8 +174,13 @@ private:
     AboutToShowSelfFn onAboutToShowSelfFn_;
     
     RecvEndFn onRecvEndFn_;
+    ReportingRefusedFn onReportingRefusedFn_;
         
     void connect_();
+
+    // The socket.io auth object for the role we connect as (frees nothing).
+    yyjson_mut_doc* createAuthDoc_();
+    void onConnectError_(std::string const& message);
     
     void freqChangeImpl_(uint64_t frequency);
     void transmitImpl_(std::string const& mode, bool tx);

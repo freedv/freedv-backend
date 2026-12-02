@@ -37,6 +37,11 @@ public:
         client.handleSocketIoMessage_(const_cast<char*>(data), length);
     }
 
+    static std::string connectErrorMessage(const std::string& payload)
+    {
+        return SocketIoClient::connectErrorMessage_(payload.data(), (int)payload.size());
+    }
+
     static bool pingTimerRunning(SocketIoClient& client)
     {
         return client.pingTimer_.isRunning();
@@ -505,6 +510,29 @@ bool test10ConnectionExistsAtTheFirstFrame()
     return result;
 }
 
+bool test11ConnectErrorReason()
+{
+    std::cout << "Test 11 (the reason in a CONNECT_ERROR packet): ";
+
+    // The payload after "4": protocol 5 sends an object with "message"
+    // (python-socketio adds "data" when it has any), protocol 4 a bare
+    // string, either optionally after a namespace.
+    const std::string reason = "callsign, version and grid_square are required";
+    bool result = (Driver::connectErrorMessage("{\"message\":\"" + reason + "\"}") == reason);
+    result &= (Driver::connectErrorMessage("{\"message\":\"" + reason + "\",\"data\":null}") == reason);
+    result &= (Driver::connectErrorMessage("\"" + reason + "\"") == reason);
+    result &= (Driver::connectErrorMessage("/admin,{\"message\":\"" + reason + "\"}") == reason);
+
+    // No reason, or none we can read.
+    result &= (Driver::connectErrorMessage("").empty());
+    result &= (Driver::connectErrorMessage("{}").empty());
+    result &= (Driver::connectErrorMessage("{\"message\":42}").empty());
+    result &= (Driver::connectErrorMessage("{\"message\":\"trunc").empty());
+    result &= (Driver::connectErrorMessage("/admin").empty());
+    std::cout << (result ? "PASS" : "FAIL") << "\n";
+    return result;
+}
+
 int main()
 {
     bool result = true;
@@ -519,6 +547,7 @@ int main()
     result &= test8AuthDictionaryPublication();
     result &= test9UnknownEventNamesDoNotGrowTheMap();
     result &= test10ConnectionExistsAtTheFirstFrame();
+    result &= test11ConnectErrorReason();
 
     return result ? 0 : -1;
 }
