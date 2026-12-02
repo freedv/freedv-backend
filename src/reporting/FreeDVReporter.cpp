@@ -310,7 +310,9 @@ yyjson_mut_doc* FreeDVReporter::createAuthDoc_()
         yyjson_mut_obj_add_str(authDoc, authData, "grid_square", gridSquare_.c_str());
         yyjson_mut_obj_add_str(authDoc, authData, "version", software_.c_str());
         yyjson_mut_obj_add_bool(authDoc, authData, "rx_only", rxOnly_);
-        yyjson_mut_obj_add_str(authDoc, authData, "os", osString.c_str());
+        // add_str keeps the pointer: the doc is rendered later, once this
+        // frame (and osString) is gone, so this one has to be copied.
+        yyjson_mut_obj_add_strncpy(authDoc, authData, "os", osString.c_str(), osString.size());
     }
 
     yyjson_mut_obj_add_int(authDoc, authData, "protocol_version", FREEDV_REPORTER_PROTOCOL_VERSION);
