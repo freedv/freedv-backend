@@ -61,6 +61,16 @@ protected:
     // Reconnect-policy flag. Carries no payload, so relaxed ordering is enough;
     // it just needs to be read/written atomically.
     std::atomic<bool> enableReconnect_;
+
+    // Set once by stopReconnecting_() and never cleared: from then on the
+    // reconnect timer queues nothing, whatever enableReconnect_ says (a
+    // connect() still in the queue can set that again).
+    std::atomic<bool> reconnectStopped_;
+
+    // For destructors, before they wait for the queue: stops the reconnect
+    // timer for good, so it can't queue connectImpl_() after that wait, when
+    // the object is already being torn down.
+    void stopReconnecting_();
     
     virtual void onConnect_() = 0;
     virtual void onDisconnect_() = 0;

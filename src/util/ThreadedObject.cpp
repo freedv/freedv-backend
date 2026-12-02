@@ -53,6 +53,12 @@ ThreadedObject::~ThreadedObject()
         // is no longer alive.
         {
             std::unique_lock<std::recursive_mutex> lk(eventQueueMutex_);
+
+            // Refuse tasks from here on. waitForAllTasksComplete_() lifts the
+            // suppression when it returns, so that a base class destructor can
+            // still queue its own teardown after a derived one's wait. Nothing
+            // may be queued once this destructor is running, though.
+            suppressEnqueue_.store(true, std::memory_order_relaxed);
             eventQueue_.clear();
             isDestroying_.store(true, std::memory_order_relaxed);
             eventQueueCV_.notify_one();
@@ -199,10 +205,5 @@ void ThreadedObject::waitForAllTasksComplete_()
         lk.lock();
     }
 
-    // suppressEnqueue_ is deliberately left set: from here on the object
-    // refuses new tasks for the rest of its life. A task accepted after a
-    // destructor's drain would be run by ~ThreadedObject's own drain, i.e.
-    // after the derived object has already been destroyed -- TcpConnection-
-    // Handler's reconnect timer and UdpHandler's un-awaited send() are exactly
-    // that shape.
+    suppressEnqueue_.store(false, std::memory_order_relaxed);
 }

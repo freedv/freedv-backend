@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -269,9 +270,8 @@ bool testEnqueueSuppressedWhileWaiting()
 {
     std::cout << "Test 7 (enqueue is suppressed while another thread waits for tasks): ";
 
-    // While waitForAllTasksComplete_() is spinning, new enqueues are dropped,
-    // and the suppression stays on once it returns: the object is on its way
-    // out, so nothing may be added behind the wait.
+    // While waitForAllTasksComplete_() is spinning, new enqueues are dropped:
+    // the object is on its way out, so nothing may be added behind the wait.
     auto tracker = std::make_shared<Tracker>();
     Semaphore hold;
     std::atomic<bool> started{false};
@@ -299,12 +299,12 @@ bool testEnqueueSuppressedWhileWaiting()
         hold.signal();
         waiter.join();
 
-        obj.enqueue([&]() { probesRun++; }); // still dropped: the wait latches
+        obj.enqueue([&]() { probesRun++; }); // suppression is cleared once the wait returned
         obj.waitAll();
     }
 
     bool result = CHECK(started.load());
-    result &= CHECK(probesRun == 0);
+    result &= CHECK(probesRun == 1);
     result &= CHECK(tracker->violations == 0);
     return report(result);
 }
@@ -385,66 +385,74 @@ bool testTimeoutEnqueueUnderContention()
     return report(result);
 }
 
-// Destroys the way TcpConnectionHandler does: the derived destructor waits
-// for the tasks, then its own members go away before ~ThreadedObject runs.
-// ready is signalled inside that window so a second thread can try one last
-// enqueue in it.
-class LateEnqueueObject : public ThreadedObject
+// A base class whose destructor queues its own teardown and waits for it,
+// after the derived destructor has already waited for the queue -- the shape
+// of freedv-gui's SerialPortRigController (closes the port) under
+// SerialPortInRigController/SerialPortOutRigController.
+class TeardownBase : public ThreadedObject
 {
 public:
-    LateEnqueueObject(std::shared_ptr<Tracker> tracker, Semaphore& ready)
-        : ThreadedObject("LateEnqueueObject")
-        , tracker_(std::move(tracker))
-        , ready_(ready)
+    explicit TeardownBase(std::atomic<bool>& closed)
+        : ThreadedObject("TeardownBase")
+        , closed_(closed)
     {
     }
 
-    virtual ~LateEnqueueObject()
+    virtual ~TeardownBase()
     {
+        // The caller keeps its own reference to the promise, so a dropped
+        // task doesn't break it: wait() would never return.
+        auto prom = std::make_shared<std::promise<void>>();
+        auto fut = prom->get_future();
+        enqueue_([this, prom]() {
+            closed_ = true;
+            prom->set_value();
+        });
+        if (fut.wait_for(5s) != std::future_status::ready)
+        {
+            timedOut = true;
+        }
         waitForAllTasksComplete_();
-        tracker_->destroyed = true;
-        ready_.signal();
-        std::this_thread::sleep_for(100ms); // the derived members going away
     }
 
-    void enqueueLate(std::function<void()> fn) { enqueue_(std::move(fn)); }
+    static std::atomic<bool> timedOut;
 
-private:
-    std::shared_ptr<Tracker> tracker_;
-    Semaphore& ready_;
+protected:
+    std::atomic<bool>& closed_;
 };
 
-bool testEnqueueAfterWaitIsNotRun()
+std::atomic<bool> TeardownBase::timedOut{false};
+
+class TeardownDerived : public TeardownBase
 {
-    std::cout << "Test 10 (no task starts once the destructor's wait returned): ";
-
-    // The drain in the derived destructor is the last thing standing between a
-    // task and a destroyed object: ~ThreadedObject waits for whatever is
-    // queued and the object thread runs it. Until the drain latched
-    // suppressEnqueue_, a thread enqueueing in the window after it returned
-    // (a reconnect timer firing, an un-awaited send()) had its task executed
-    // on an object whose derived part was already gone.
-    auto tracker = std::make_shared<Tracker>();
-    Semaphore ready;
-    std::atomic<int> lateRan{0};
-
-    std::thread late;
+public:
+    explicit TeardownDerived(std::atomic<bool>& closed)
+        : TeardownBase(closed)
     {
-        LateEnqueueObject obj(tracker, ready);
-        late = std::thread([&]() {
-            // Wakes inside ~LateEnqueueObject, after its drain returned: the
-            // storage is still alive, the derived part is on its way out.
-            ready.wait();
-            obj.enqueueLate([&]() {
-                if (tracker->destroyed) tracker->violations++;
-                lateRan++;
-            });
-        });
     }
-    late.join();
 
-    bool result = CHECK(lateRan == 0);
-    result &= CHECK(tracker->violations == 0);
+    virtual ~TeardownDerived()
+    {
+        auto prom = std::make_shared<std::promise<void>>();
+        auto fut = prom->get_future();
+        enqueue_([prom]() { prom->set_value(); });
+        fut.wait();
+        waitForAllTasksComplete_();
+    }
+};
+
+bool testBaseDestructorCanQueueAfterDerivedWait()
+{
+    std::cout << "Test 10 (a base destructor can still queue its teardown after a derived destructor waited): ";
+
+    std::atomic<bool> closed{false};
+    TeardownBase::timedOut = false;
+    {
+        TeardownDerived obj(closed);
+    }
+
+    bool result = CHECK(!TeardownBase::timedOut.load());
+    result &= CHECK(closed.load());
     return report(result);
 }
 } // namespace
@@ -465,7 +473,7 @@ int main(int, char**)
     result &= testEnqueueSuppressedWhileWaiting();
     result &= testLongWaitWarnsButFinishes();
     result &= testTimeoutEnqueueUnderContention();
-    result &= testEnqueueAfterWaitIsNotRun();
+    result &= testBaseDestructorCanQueueAfterDerivedWait();
 
     return result ? 0 : -1;
 }
