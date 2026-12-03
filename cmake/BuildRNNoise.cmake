@@ -40,7 +40,7 @@ endif (CMAKE_CROSSCOMPILING)
 #   download the model from media.xiph.org (and fail whenever that's down).
 # Pinned to a commit so builds don't change underneath us.
 set(RNNOISE_REPO https://github.com/freedv/rnnoise.git)
-set(RNNOISE_GIT_TAG 3dcb9804f5fc20c2378a6990ae726c05948be518)
+set(RNNOISE_GIT_TAG fc853c0d8520e7d27d3c4347cd599eb4cc0f4387)
 
 include(ExternalProject)
 
