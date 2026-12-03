@@ -66,6 +66,7 @@ FreeDVReporter::FreeDVReporter(std::string hostname, std::string callsign, std::
     assert(sioClient_ != nullptr);
 
     isFullyConnected_.store(false, std::memory_order_relaxed);
+    reportingRefused_.store(false, std::memory_order_relaxed);
 }
 
 FreeDVReporter::~FreeDVReporter()
@@ -91,6 +92,7 @@ FreeDVReporter::~FreeDVReporter()
         onAboutToShowSelfFn_ = nullptr;
     
         onRecvEndFn_ = nullptr;
+        onReportingRefusedFn_ = nullptr;
     }
     
     delete sioClient_;
@@ -279,14 +281,19 @@ void FreeDVReporter::setRecvEndFn(RecvEndFn fn)
     onRecvEndFn_ = std::move(fn);
 }
 
-bool FreeDVReporter::isValidForReporting()
+void FreeDVReporter::setReportingRefusedFn(ReportingRefusedFn fn)
 {
-    return callsign_ != "" && gridSquare_ != "";
+    std::unique_lock<std::mutex> lk(objMutex_);
+    onReportingRefusedFn_ = std::move(fn);
 }
 
-void FreeDVReporter::connect_()
-{        
-    // Connect and send initial info.
+bool FreeDVReporter::isValidForReporting()
+{
+    return callsign_ != "" && gridSquare_ != "" && !reportingRefused_.load(std::memory_order_acquire);
+}
+
+yyjson_mut_doc* FreeDVReporter::createAuthDoc_()
+{
     yyjson_mut_doc* authDoc = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val* authData = yyjson_mut_obj(authDoc);
     yyjson_mut_doc_set_root(authDoc, authData);
@@ -303,10 +310,52 @@ void FreeDVReporter::connect_()
         yyjson_mut_obj_add_str(authDoc, authData, "grid_square", gridSquare_.c_str());
         yyjson_mut_obj_add_str(authDoc, authData, "version", software_.c_str());
         yyjson_mut_obj_add_bool(authDoc, authData, "rx_only", rxOnly_);
-        yyjson_mut_obj_add_str(authDoc, authData, "os", osString.c_str());
+        // add_str keeps the pointer: the doc is rendered later, once this
+        // frame (and osString) is gone, so this one has to be copied.
+        yyjson_mut_obj_add_strncpy(authDoc, authData, "os", osString.c_str(), osString.size());
     }
 
     yyjson_mut_obj_add_int(authDoc, authData, "protocol_version", FREEDV_REPORTER_PROTOCOL_VERSION);
+    return authDoc;
+}
+
+void FreeDVReporter::onConnectError_(std::string const& message)
+{
+    // Only a refused *reporting* connection is ours to handle: the server
+    // checks nothing for viewers, so anything else is left to the retry.
+    if (!isValidForReporting())
+    {
+        return;
+    }
+
+    log_warn("FreeDV Reporter refused to let %s report (%s); viewing only from now on",
+             callsign_.c_str(), message.empty() ? "no reason given" : message.c_str());
+    reportingRefused_.store(true, std::memory_order_release);
+
+    // Runs on the client's thread before it closes the connection, so the
+    // retry that follows already connects as a viewer.
+    sioClient_->setAuthDictionary(createAuthDoc_()); // frees the doc
+
+    std::unique_lock<std::mutex> lk(objMutex_);
+    if (onReportingRefusedFn_)
+    {
+        onReportingRefusedFn_(message);
+    }
+}
+
+void FreeDVReporter::connect_()
+{        
+    // An explicit connect() is the app asking again -- new callsign, or the
+    // server simply having a bad day -- so the next connection asks to report
+    // once more; the automatic retries in between stay viewer-only.
+    reportingRefused_.store(false, std::memory_order_relaxed);
+
+    // Connect and send initial info.
+    yyjson_mut_doc* authDoc = createAuthDoc_();
+
+    sioClient_->setOnConnectErrorFn([this](std::string const& message) {
+        onConnectError_(message);
+    });
     
     sioClient_->setOnRecvEndFn([&]() {
         std::unique_lock<std::mutex> lk(objMutex_);
@@ -418,10 +467,17 @@ void FreeDVReporter::onFreeDVReporterConnectionSuccessful_(yyjson_val* msgParams
         onConnectionSuccessfulFn_();
     }
 
+    // A station the server refused is connected as a viewer: report nothing of
+    // ours, whatever we replayed before the refusal.
+    if (reportingRefused_.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     // Send initial data now that we're fully connected to the server.
     // This was originally done right on socket.io connect, but on some
     // machines this caused the built-in FreeDV Reporter client to be
-    // unhappy. 	
+    // unhappy.
     if (hidden_)
     {
         hideFromViewImpl_();

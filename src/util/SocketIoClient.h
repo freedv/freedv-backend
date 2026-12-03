@@ -35,6 +35,10 @@ class SocketIoClient : public TcpConnectionHandler
 public:
     using SioMessageReceivedFn = std::function<void(yyjson_val*)>;
     using OnConnectionStateChangeFn = std::function<void()>;
+
+    // The server refused the connection (socket.io CONNECT_ERROR); the
+    // argument is its reason, or empty if it didn't give one.
+    using OnConnectErrorFn = std::function<void(std::string const&)>;
     
     SocketIoClient();
     virtual ~SocketIoClient();
@@ -46,6 +50,11 @@ public:
     
     void setOnConnectFn(OnConnectionStateChangeFn fn);
     void setOnDisconnectFn(OnConnectionStateChangeFn fn);
+
+    // Called on the client's thread before the connection is closed (and, if
+    // reconnecting is enabled, retried). Changing the auth dictionary from
+    // here takes effect for that retry.
+    void setOnConnectErrorFn(OnConnectErrorFn fn);
     
     void fireEvent(std::string const& eventName, yyjson_val* params);
     
@@ -67,11 +76,15 @@ private:
     std::map<std::string, SioMessageReceivedFn> eventFnMap_;
     OnConnectionStateChangeFn onConnectFn_;
     OnConnectionStateChangeFn onDisconnectFn_;
+    OnConnectErrorFn onConnectErrorFn_;
     ThreadedTimer pingTimer_;
     
     void handleWebsocketRequest_(WebSocketClient* s, websocketpp::connection_hdl const& hdl, message_ptr const& msg);
     void handleSocketIoMessage_(char* ptr, int length);
     void handleEngineIoMessage_(char* ptr, int length);
+
+    // The reason in a CONNECT_ERROR packet's payload (after the "4").
+    static std::string connectErrorMessage_(const char* ptr, int length);
 };
 
 #endif // SOCKET_IO_CLIENT_H
