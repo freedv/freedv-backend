@@ -1110,6 +1110,66 @@ bool testRawClientNoConnectFnAndNamelessEvent()
 }
 
 
+bool testRefusedCallsignFallsBackToViewing()
+{
+    std::cout << "Test 14 (a refused callsign: the reason reaches the app, then we view only): ";
+
+    // What the real server does with a callsign it doesn't accept: it refuses
+    // the socket.io connection (CONNECT_ERROR, "44{...}") with this reason.
+    const std::string reason = "callsign, version and grid_square are required";
+
+    FakeReporterServer server;
+    CallbackLog log;
+    FreeDVReporter reporter(server.hostname(), "109HA2376", "JN18", "FreeDV Test", false);
+    registerCallbacks(reporter, log);
+    reporter.setReportingRefusedFn([&](std::string message) { log.add("reporting_refused " + message); });
+
+    bool result = CHECK(server.valid());
+    result &= CHECK(reporter.isValidForReporting());
+    reporter.connect();
+
+    JsonDoc auth;
+    result &= CHECK(server.acceptWebSocket(ACCEPT_TIMEOUT_MS));
+    result &= CHECK(server.openAndReadAuth(auth));
+    result &= CHECK((getStr(auth.root(), "role") == "report"));
+    result &= CHECK(server.sendText("44{\"message\":\"" + reason + "\"}"));
+
+    result &= CHECK(log.waitFor("reporting_refused " + reason));
+    result &= CHECK(!reporter.isValidForReporting());
+    result &= CHECK(server.waitForClientClose());
+
+    // The retry asks only to view: no callsign, nothing that could be refused.
+    result &= CHECK(server.completeHandshake(auth, RECONNECT_ACCEPT_TIMEOUT_MS));
+    result &= CHECK((getStr(auth.root(), "role") == "view"));
+    result &= CHECK((getStr(auth.root(), "callsign") == "<missing>"));
+
+    // The other stations are shown...
+    result &= CHECK(server.sendEvent("new_connection",
+        R"({"sid":"s1","last_update":"u","callsign":"K6AQ","grid_square":"DM12","version":"2.0",)"
+        R"("rx_only":true,"connect_time":"t0"})"));
+    result &= CHECK(log.waitFor("user_connect s1 K6AQ DM12 2.0 rx_only t0"));
+
+    // Acknowledge the viewer connection, so what follows is gated by the
+    // reporting decision and not merely by not being connected yet.
+    result &= CHECK(server.sendEvent("connection_successful", "{}"));
+    result &= CHECK(log.waitFor("connection_successful"));
+
+    // ...and nothing of ours is reported.
+    server.skipped.clear();
+    reporter.freqChange(27555000);
+    reporter.transmit("RADEV1", true);
+    reporter.addReceiveRecord("K6AQ", "RADEV1", 27555000, 3);
+    result &= CHECK(!server.expectEvent("freq_change", auth, 500));
+    result &= CHECK(server.skipped.empty());
+    result &= CHECK((log.count("reporting_refused") == 1));
+
+    // ...and the app asking for a fresh connection is the way back to reporting.
+    reporter.connect();
+    result &= CHECK(reporter.isValidForReporting());
+
+    return report(result);
+}
+
 } // namespace
 
 int main(int, char**)
@@ -1146,6 +1206,7 @@ int main(int, char**)
     result &= testDropWithoutReporterDisconnectCallback();
     result &= testNonTextWebsocketFrameIgnored();
     result &= testRawClientNoConnectFnAndNamelessEvent();
+    result &= testRefusedCallsignFallsBackToViewing();
 
     return result ? 0 : -1;
 }
