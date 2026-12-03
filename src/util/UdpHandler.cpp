@@ -72,8 +72,16 @@ UdpHandler::UdpHandler()
 
 UdpHandler::~UdpHandler()
 {
-    auto fut = close();
-    fut.wait();
+    // Run whatever is still queued (an un-awaited send(), say) while our
+    // members are alive, and latch enqueue_ so nothing arrives afterwards:
+    // ~ThreadedObject would otherwise execute it after socket_, host_ and
+    // receiveThread_ are gone.
+    waitForAllTasksComplete_();
+
+    // Closed directly: close()'s enqueue_ is refused by that latch now. This
+    // also closes and joins anything an open() task recreated during the drain
+    // (closeImpl_() is a no-op once the socket is gone).
+    closeImpl_();
 
 #if defined(WIN32)
     WSACleanup();
@@ -82,14 +90,20 @@ UdpHandler::~UdpHandler()
 
 std::future<void> UdpHandler::open(const char* host, int port, const char* sendIp, int sendPort)
 {
-    host_ = host;
-    port_ = port;
-    
     std::shared_ptr<std::promise<void>> prom = std::make_shared<std::promise<void> >();
     auto fut = prom->get_future();
     
-    enqueue_([&, prom, sendIp, sendPort]() {
-        openImpl_(sendIp, sendPort);
+    // The task runs on the worker thread, so it owns its copies of the
+    // caller's strings: the future may be ignored, and the arguments may be
+    // temporaries long before the task gets here. host_ and port_ are set
+    // there too, since the worker reads them in tasks still ahead of this one.
+    std::string hostCopy(host);
+    auto sendIpCopy = sendIp != nullptr ? std::make_shared<std::string>(sendIp) : nullptr;
+
+    enqueue_([this, prom, hostCopy, port, sendIpCopy, sendPort]() {
+        host_ = hostCopy;
+        port_ = port;
+        openImpl_(sendIpCopy ? sendIpCopy->c_str() : nullptr, sendPort);
         prom->set_value();
     });
     return fut;
@@ -112,8 +126,13 @@ std::future<void> UdpHandler::send(const char* host, int port, const char* buf, 
     std::shared_ptr<std::promise<void>> prom = std::make_shared<std::promise<void> >();
     auto fut = prom->get_future();
     
-    enqueue_([&, prom, host, port, buf, length]() {
-        sendImpl_(host, port, buf, length);
+    // Same as TcpConnectionHandler::send(): the task owns the copy, so the
+    // caller may free its buffers (or ignore the future) before it runs.
+    auto hostCopy = std::make_shared<std::string>(host);
+    auto payload = std::make_shared<std::string>(buf, length);
+
+    enqueue_([this, prom, hostCopy, payload, port]() {
+        sendImpl_(hostCopy->c_str(), port, payload->data(), (int)payload->size());
         prom->set_value();
     });
     return fut;
