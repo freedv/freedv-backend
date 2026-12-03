@@ -771,7 +771,7 @@ bool testReconnectWhileHidden()
 
 bool testServerInitiatedDisconnects()
 {
-    std::cout << "Test 6 (namespace error, invalid data and dropped socket disconnect): ";
+    std::cout << "Test 6 (namespace error, namespace disconnect, invalid data and dropped socket disconnect): ";
 
     bool result = true;
 
@@ -787,6 +787,26 @@ bool testServerInitiatedDisconnects()
         result &= CHECK(server.openAndReadAuth(auth));
         result &= CHECK(server.sendText(R"(44{"message":"not authorized"})"));
         result &= CHECK(log.waitFor("reporter_disconnect"));
+    }
+
+    // socket.io DISCONNECT ("41") with no reason, once connected: the
+    // namespace is gone, so we close and connect again, still to report.
+    {
+        FakeReporterServer server;
+        CallbackLog log;
+        FreeDVReporter reporter(server.hostname(), "N1DQ", "CN98", "FreeDV Test", false);
+        registerCallbacks(reporter, log);
+        reporter.setReportingRefusedFn([&](std::string message) { log.add("reporting_refused " + message); });
+        reporter.connect();
+        JsonDoc auth;
+        result &= CHECK(server.completeHandshake(auth));
+        result &= CHECK(server.sendText("41"));
+        result &= CHECK(log.waitFor("reporter_disconnect"));
+        result &= CHECK(server.waitForClientClose());
+        result &= CHECK(server.completeHandshake(auth, RECONNECT_ACCEPT_TIMEOUT_MS));
+        result &= CHECK((getStr(auth.root(), "role") == "report"));
+        result &= CHECK((log.count("reporting_refused") == 0));
+        result &= CHECK(reporter.isValidForReporting());
     }
 
     // engine.io packet that isn't a digit.
@@ -1072,8 +1092,9 @@ bool testRefusedCallsignFallsBackToViewing()
 {
     std::cout << "Test 14 (a refused callsign: the reason reaches the app, then we view only): ";
 
-    // What the real server does with a callsign it doesn't accept: it refuses
-    // the socket.io connection (CONNECT_ERROR, "44{...}") with this reason.
+    // How a python-socketio server refuses a connection by default: socket.io
+    // CONNECT_ERROR ("44{...}") with the reason. (FreeDV Reporter's server is
+    // made with always_connect=True and refuses as in test 15 instead.)
     const std::string reason = "callsign, version and grid_square are required";
 
     FakeReporterServer server;
@@ -1128,6 +1149,48 @@ bool testRefusedCallsignFallsBackToViewing()
     return report(result);
 }
 
+bool testRefusedAfterConnectAcknowledged()
+{
+    std::cout << "Test 15 (a callsign refused as FreeDV Reporter's server does it: acknowledged, then disconnected): ";
+
+    // FreeDV Reporter's server is a python-socketio AsyncServer made with
+    // always_connect=True. Refusing a connection (here a callsign it doesn't
+    // accept), it has already acknowledged it, so it disconnects it instead,
+    // with this reason. (The server raises Python's own ConnectionRefusedError
+    // rather than socketio's, so its own reason doesn't make it this far.)
+    const std::string reason = "Connection refused by server";
+
+    FakeReporterServer server;
+    CallbackLog log;
+    FreeDVReporter reporter(server.hostname(), "109HA2376", "JN18", "FreeDV Test", false);
+    registerCallbacks(reporter, log);
+    reporter.setReportingRefusedFn([&](std::string message) { log.add("reporting_refused " + message); });
+
+    bool result = CHECK(server.valid());
+    reporter.connect();
+
+    JsonDoc auth;
+    result &= CHECK(server.completeHandshake(auth));
+    result &= CHECK((getStr(auth.root(), "role") == "report"));
+    result &= CHECK(server.sendText("41{\"message\":\"" + reason + "\"}"));
+
+    result &= CHECK(log.waitFor("reporting_refused " + reason));
+    result &= CHECK(!reporter.isValidForReporting());
+    result &= CHECK(server.waitForClientClose());
+
+    // The retry asks only to view, and the other stations are shown.
+    result &= CHECK(server.completeHandshake(auth, RECONNECT_ACCEPT_TIMEOUT_MS));
+    result &= CHECK((getStr(auth.root(), "role") == "view"));
+    result &= CHECK((getStr(auth.root(), "callsign") == "<missing>"));
+    result &= CHECK(server.sendEvent("new_connection",
+        R"({"sid":"s1","last_update":"u","callsign":"K6AQ","grid_square":"DM12","version":"2.0",)"
+        R"("rx_only":true,"connect_time":"t0"})"));
+    result &= CHECK(log.waitFor("user_connect s1 K6AQ DM12 2.0 rx_only t0"));
+    result &= CHECK((log.count("reporting_refused") == 1));
+
+    return report(result);
+}
+
 } // namespace
 
 int main(int, char**)
@@ -1165,6 +1228,7 @@ int main(int, char**)
     result &= testNonTextWebsocketFrameIgnored();
     result &= testRawClientNoConnectFnAndNamelessEvent();
     result &= testRefusedCallsignFallsBackToViewing();
+    result &= testRefusedAfterConnectAcknowledged();
 
     return result ? 0 : -1;
 }

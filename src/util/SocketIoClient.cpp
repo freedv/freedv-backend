@@ -410,6 +410,31 @@ void SocketIoClient::handleSocketIoMessage_(char* ptr, int length)
             }
             break;
         }
+        case '1':
+        {
+            // The server disconnected us from the namespace. A python-socketio
+            // server made with always_connect=True, as FreeDV Reporter's is,
+            // refuses a connection this way instead of with CONNECT_ERROR: it
+            // acknowledges the connection ("40"), then disconnects it with the
+            // reason ("41{...}"). So a reason means a refusal. With or without
+            // one, nothing more arrives on this connection, so close it and
+            // retry.
+            std::string message = connectErrorMessage_(ptr + 1, length - 1);
+            if (length > 1)
+            {
+                log_warn("socket.io connection refused: %s", message.empty() ? "(no reason given)" : message.c_str());
+                if (onConnectErrorFn_)
+                {
+                    onConnectErrorFn_(message);
+                }
+            }
+            else
+            {
+                log_warn("socket.io disconnected by the server -- reconnecting");
+            }
+            disconnect();
+            break;
+        }
         case '4':
         {
             // error connecting to namespace: the server refused us. Say why,
