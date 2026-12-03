@@ -26,7 +26,10 @@ include(FetchContent)
 if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.28.0")
     FetchContent_Declare(
         LibreSSL
+        # Tried in order: OpenBSD's CDN when ftp.openbsd.org can't be reached.
+        # URL_HASH checks whichever one answers.
         URL https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-${LIBRESSL_VERSION}.tar.gz
+            https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-${LIBRESSL_VERSION}.tar.gz
         URL_HASH SHA256=edf01aee24c65d69e6a9efcb9d44bcda682ff9d4f3bbbd95e794e1dfa90847b5
         EXCLUDE_FROM_ALL
     )
@@ -35,7 +38,10 @@ if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.28.0")
 else()
     FetchContent_Declare(
         LibreSSL
+        # Tried in order: OpenBSD's CDN when ftp.openbsd.org can't be reached.
+        # URL_HASH checks whichever one answers.
         URL https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-${LIBRESSL_VERSION}.tar.gz
+            https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-${LIBRESSL_VERSION}.tar.gz
         URL_HASH SHA256=edf01aee24c65d69e6a9efcb9d44bcda682ff9d4f3bbbd95e794e1dfa90847b5
     )
     FetchContent_GetProperties(LibreSSL)

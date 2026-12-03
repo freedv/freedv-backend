@@ -36,8 +36,10 @@ public:
     using SioMessageReceivedFn = std::function<void(yyjson_val*)>;
     using OnConnectionStateChangeFn = std::function<void()>;
 
-    // The server refused the connection (socket.io CONNECT_ERROR); the
-    // argument is its reason, or empty if it didn't give one.
+    // The server refused the connection: socket.io CONNECT_ERROR, or a
+    // DISCONNECT with a reason right after the connection's acknowledged (how
+    // a python-socketio server made with always_connect=True refuses). The
+    // argument is the reason, or empty if it didn't give one.
     using OnConnectErrorFn = std::function<void(std::string const&)>;
     
     SocketIoClient();
