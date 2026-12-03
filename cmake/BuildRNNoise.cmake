@@ -36,9 +36,11 @@ endif (CMAKE_CROSSCOMPILING)
 #   Apple M1, bit-identical output).
 # - The NEON sparse_sgemv8x4() from xiph/rnnoise#234. (This has no effect in the
 #   default build, which compiles out the float weights it would be used with.)
+# - The model's source files kept in the repository, so that building doesn't
+#   download the model from media.xiph.org (and fail whenever that's down).
 # Pinned to a commit so builds don't change underneath us.
 set(RNNOISE_REPO https://github.com/freedv/rnnoise.git)
-set(RNNOISE_GIT_TAG 8b12912d0e4a4503ca7d83fd1111f00f7e8298e8)
+set(RNNOISE_GIT_TAG fc853c0d8520e7d27d3c4347cd599eb4cc0f4387)
 
 include(ExternalProject)
 
