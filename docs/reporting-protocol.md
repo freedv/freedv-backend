@@ -203,22 +203,31 @@ keeps pulling symbols, i.e. for as long as the station is transmitting.
 
 `rade_text_rx_symbol(ptr, sym)` is called once per successful
 demodulated symbol. It maintains a 112-symbol circular buffer of the most recent
-received soft symbols. Because the transmitter never pauses between codewords, this
-buffer is *always* some cyclic rotation of a true codeword — the receiver just doesn't
-know the rotation offset when it starts listening.
+received soft symbols. For a one-block message that buffer is a cyclic rotation
+of the true codeword — the receiver just doesn't know the rotation offset when
+it starts listening. For a message of N blocks the transmitter's cycle is
+N × 112 symbols, so the first full buffer normally straddles two blocks and no
+rotation of it is a codeword.
 
-* The first time the buffer fills, its contents are frozen as a snapshot and a
-  **rotation sweep** begins: up to 112 candidate rotations are tried a few at a time
-  (`ROTATIONS_PER_CALL = 8` per call, ~14 calls / ~560 ms to cover all 112) rather than
-  blocking the real-time callback by testing all of them in one call.
+* The **live window** — the buffer as it slides, one new symbol per call — is
+  tested on every symbol, raw and, where they hold enough copies, in each
+  combining accumulator. This is the general acquisition mechanism: it works
+  whenever a codeword boundary lines up, which for a multi-block message means
+  as its blocks arrive one after another.
+* The first time the buffer fills, its contents are also frozen as a snapshot
+  and a **rotation sweep** runs alongside it: up to 112 candidate rotations are
+  tried a few at a time (`ROTATIONS_PER_CALL = 8` per call, ~14 calls /
+  ~560 ms to cover all 112) rather than blocking the real-time callback by
+  testing all of them in one call. This only pays off for one-block messages,
+  where the snapshot is a rotation of the codeword being sent; with more blocks
+  it decodes only when the join happened to land within a few symbols of a
+  boundary. A decode from the live window ends any sweep still running, since
+  the sweep could then only find the same block again.
 * A rotation "wins" if its LDPC decode converges within the iteration budget (§1.5) *and*
   its CRC checks out (§1.6). To guard against CRC's ~1/256 false-accept rate letting a
   wrong rotation slip through when many hypotheses are tested against the same noisy
   sample, the sweep only accepts a decode if there is a **unique** winner across all 112
   rotations.
-* Once no sweep is pending, the receiver falls back to testing the naturally-sliding
-  window on every new symbol (this is also what handles resynchronization if noise
-  causes the initial sweep to fail).
 * A successfully decoded, CRC-valid block is folded into per-message reassembly state
   (`rade_text_ingest_block_()`): `block_index == 0` always
   (re)starts a fresh reassembly (the only available signal that a new pass through the
@@ -226,6 +235,13 @@ know the rotation offset when it starts listening.
   block up to the one flagged `last_block` has been seen, the full string is
   reconstructed and delivered exactly once per cycle via the callback registered with
   `rade_text_set_rx_callback()`.
+* `rade_text_rx_reset()` discards all of it: the buffer, any sweep, the
+  combining accumulators and the reassembly state. Callers must call it
+  whenever the receiver's position in the transmitter's cycle is lost without
+  sync visibly dropping — a hiatus in the received stream, say, or the caller
+  going half-duplex for a while. The combining accumulators index symbols by
+  arrival count, so without a reset they would sum symbols from either side of
+  such a gap as though they carried the same bit.
 
 **Receive combining** (on by default; `rade_text_enable_rx_combining()`). The
 transmitter repeats its block cycle back to back, so the symbol received at time *k*
