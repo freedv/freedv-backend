@@ -1585,6 +1585,94 @@ static bool test30_block_aligned_during_sweep()
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 31: combining survives a slipped symbol.
+//
+// The demodulator can insert or drop a data symbol without losing sync (a
+// frame parity flip in rade_c). Below the single-copy threshold only the
+// combining accumulators decode, and they index symbols by arrival count, so
+// after a slip every symbol is summed one position off. Without realignment
+// that costs ~5 cycles, until the old copies decay away; the slip tracking in
+// rade_text moves the accumulators' write position instead. Each case runs
+// 10 cycles, slips one symbol either way, and needs the callsign again within
+// the next few cycles (more for two blocks, both of which must come round)
+// for two thirds of the seeds.
+// ---------------------------------------------------------------------------
+static bool test31_combining_survives_slip()
+{
+    printf("=== Test 31: receive combining across a slipped symbol ===\n");
+
+    const float sigma = 1.2f;
+    const int SEEDS = 20;
+    const int PRE_CYCLES = 10;
+    const int POST_CYCLES = 6;
+    bool ok = true;
+
+    for (const char* cs : {"KG6AOV", "VE3/KG6AOV"}) {
+        const int cycleLen = CODEWORD_SYMS * expectedBlocks(cs);
+        // A 2-block message needs both blocks after the slip.
+        const int within = 2 + expectedBlocks(cs);
+
+        rade_text_t tx = rade_text_create();
+        rade_text_enable_stats_output(tx, 0);
+        rade_text_generate_tx_string(tx, cs, (int)strlen(cs));
+        auto clean = pullSymbols(tx, cycleLen);
+        rade_text_destroy(tx);
+
+        for (int slip : {+1, -1}) {
+            int prompt = 0, wrong = 0, sumCycles = 0, delivered = 0;
+            for (int seed = 1; seed <= SEEDS; seed++) {
+                int off = (seed * 37) % cycleLen;
+                std::vector<float> syms;
+                for (int i = 0; i < PRE_CYCLES * cycleLen; i++)
+                    syms.push_back(clean[(i + off) % cycleLen]);
+                const int slipAt = (int)syms.size();
+                int pos = PRE_CYCLES * cycleLen + off;
+                if (slip > 0)
+                    syms.push_back(0.0f); // an extra symbol carrying nothing
+                else
+                    pos++;                // one transmitted symbol never arrives
+                for (int i = 0; i < POST_CYCLES * cycleLen; i++)
+                    syms.push_back(clean[(pos + i) % cycleLen]);
+                std::mt19937 rng(3100 + seed);
+                addNoiseToSyms(syms, sigma, rng);
+
+                rade_text_t rx = rade_text_create();
+                rade_text_enable_stats_output(rx, 0);
+                RxState state;
+                rade_text_set_rx_callback(rx, onTextRx, &state);
+                int firstAfter = -1;
+                for (int i = 0; i < (int)syms.size(); i++) {
+                    int before = state.callCount;
+                    rade_text_rx_symbol(rx, syms[i]);
+                    if (state.callCount > before) {
+                        if (state.received != cs) wrong++;
+                        if (i >= slipAt && firstAfter < 0) firstAfter = i - slipAt;
+                    }
+                }
+                rade_text_destroy(rx);
+
+                if (firstAfter >= 0) {
+                    delivered++;
+                    sumCycles += firstAfter / cycleLen;
+                    prompt += firstAfter < within * cycleLen;
+                }
+            }
+
+            // Calibrated on macOS (libc++'s normal_distribution): with the
+            // slip tracking, 16-20 of 20 in every case; without it, 4-8.
+            bool passed = prompt >= (SEEDS * 2) / 3 && wrong == 0;
+            printf("  %-11s slip %+d  sigma=%.1f  again within %d cycles: %d/%d  (delivered %d, mean %.1f cycles)  wrong %d  %s\n",
+                   cs, slip, sigma, within, prompt, SEEDS, delivered,
+                   delivered ? (double)sumCycles / delivered : -1.0, wrong, passed ? "PASS" : "FAIL");
+            ok &= passed;
+        }
+    }
+
+    printf("Combining across a slip: %s\n\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1619,6 +1707,7 @@ int main()
     success &= test28_set_callback_concurrent_with_decode();
     success &= test29_generate_concurrent_with_tx_stream();
     success &= test30_block_aligned_during_sweep();
+    success &= test31_combining_survives_slip();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;

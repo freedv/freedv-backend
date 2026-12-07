@@ -267,6 +267,17 @@ the steady-state gain equals about 5.7 equally weighted copies.
   `RADE_TEXT_COMBINE_CONFIRM_WINDOW` (2 × 448) symbols. That restores the no-combining
   false-decode rate at the cost of up to ~1 dB and one more codeword of latency near
   threshold.
+* The demodulator can insert or drop a data symbol without losing sync (a flip in the
+  frame parity it tracks), after which every symbol lands one position off in the
+  accumulators. Left alone, the old copies take a few cycles to decay away, and near
+  threshold combining delivers next to nothing until they have. So each accumulator
+  whose period is a whole number of cycles (all of them until the block count is known)
+  also averages how well incoming symbols agree with what it holds at the position
+  they're about to be written to, and at up to `RADE_TEXT_SLIP_MAX = 2` positions either
+  side. Adjacent positions carry independent bits, so in step only the centre agrees;
+  once the centre has agreed strongly at least once, a neighbour that clearly agrees
+  while the centre no longer does moves the write position by that offset, keeping the
+  copies already held. Moves are at least `RADE_TEXT_SLIP_HOLDOFF = 64` symbols apart.
 
 **Loss of sync.** `rade_text_rx_reset()` discards all of this — the sliding window, any
 sweep in progress, the accumulators and partial reassembly — and must be called whenever

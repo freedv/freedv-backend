@@ -141,8 +141,10 @@ static constexpr int MAX_CONFIDENT_ITERATIONS = 10;
 // rewritten, so a changed message (or any garbage that slipped in) ages out
 // rather than poisoning the sum forever. With decay a, the steady-state SNR
 // gain is equivalent to (1+a)/(1-a) equally-weighted copies.
-// rade_text_rx_reset() (e.g. on loss of modem sync, after which the cycle
-// position is unknown) clears all of it.
+// A symbol inserted or dropped without loss of sync is followed by moving the
+// write position (see "Slip tracking" below); rade_text_rx_reset() (e.g. on
+// loss of modem sync, after which the cycle position is unknown) clears all
+// of it.
 // ---------------------------------------------------------------------------
 #ifndef RADE_TEXT_COMBINE_DECAY
 #define RADE_TEXT_COMBINE_DECAY 0.7f // ~5.7 equivalent copies
@@ -167,6 +169,53 @@ static constexpr int RADE_TEXT_COMBINE_MIN_COPIES = 2;
 // the no-combining false decode rate at the cost of one extra repetition of
 // the block (>= 1 codeword) of latency near threshold.
 static constexpr int RADE_TEXT_COMBINE_CONFIRM_WINDOW = 2 * RADE_TEXT_COMBINE_MAX_PERIOD;
+
+// Slip tracking. The demodulator can insert or drop a data symbol without
+// losing sync (rade_c outputs one only when the frame parity it's tracking
+// says so, and that can flip), after which every symbol lands one position
+// off in the combining accumulators: summing it with copies of a different
+// bit, until RADE_TEXT_COMBINE_DECAY ages the old copies out (a few cycles;
+// near threshold, where only combining decodes, it took ~5-7 in simulation,
+// against ~1.5 with this tracking). So each accumulator
+// also tracks how well incoming symbols agree with what it holds at the
+// position they're about to be written to, and at the positions up to
+// RADE_TEXT_SLIP_MAX either side. Adjacent positions carry independent bits,
+// so in step only the centre agrees; when a neighbour agrees clearly and the
+// centre no longer does, symbols are arriving that many positions early or
+// late, and the accumulator's write position moves to match -- keeping the
+// copies it holds instead of waiting for them to decay.
+#ifndef RADE_TEXT_SLIP_MAX
+#define RADE_TEXT_SLIP_MAX 2
+#endif // RADE_TEXT_SLIP_MAX
+#ifndef RADE_TEXT_SLIP_ALPHA
+#define RADE_TEXT_SLIP_ALPHA (1.0f / 32.0f) // agreement averaging, ~32 symbols
+#endif // RADE_TEXT_SLIP_ALPHA
+#ifndef RADE_TEXT_SLIP_RATIO
+#define RADE_TEXT_SLIP_RATIO 0.4f
+#endif // RADE_TEXT_SLIP_RATIO
+#ifndef RADE_TEXT_SLIP_LOCK
+#define RADE_TEXT_SLIP_LOCK 0.6f
+#endif // RADE_TEXT_SLIP_LOCK
+#ifndef RADE_TEXT_SLIP_HOLDOFF
+#define RADE_TEXT_SLIP_HOLDOFF 64
+#endif // RADE_TEXT_SLIP_HOLDOFF
+
+struct RadeTextSlipTracker
+{
+    // Averaged agreement (symbol x accumulated value) at offsets
+    // -RADE_TEXT_SLIP_MAX..RADE_TEXT_SLIP_MAX from the write position.
+    float agree[2 * RADE_TEXT_SLIP_MAX + 1];
+    // Averaged |symbol x accumulated value| at the write position: the scale
+    // agreement is judged against.
+    float scale;
+    // Symbols until the next move may be considered.
+    int holdoff;
+    // Whether the centre has ever agreed strongly (RADE_TEXT_SLIP_LOCK):
+    // only then does the accumulator hold a signal worth moving to follow.
+    // One whose period isn't the transmitter's cycle never does, and its
+    // offsets agreeing by chance would otherwise move it about.
+    bool locked;
+};
 
 // Fields extracted from one decoded, CRC-valid 56-bit LDPC payload.
 struct RadeTextBlockFields
@@ -266,6 +315,15 @@ typedef struct RadeTextImpl
     float rx_combine_acc[RADE_TEXT_MAX_BLOCKS][RADE_TEXT_COMBINE_MAX_PERIOD];
     int rx_combine_idx[RADE_TEXT_MAX_BLOCKS];
     int rx_total_syms;
+    RadeTextSlipTracker rx_slip[RADE_TEXT_MAX_BLOCKS];
+    // The last RADE_TEXT_SLIP_MAX symbols received, newest first: already
+    // added to the accumulators, so subtracted back out to see what the
+    // positions just behind the write position held before.
+    float rx_recent_syms[RADE_TEXT_SLIP_MAX];
+    // The transmitter's cycle length in blocks, from the last block decoded
+    // with last_block set; 0 until one has been. Unlike rx_asm_total_blocks
+    // it isn't cleared when a new pass through the cycle begins.
+    int rx_cycle_blocks;
 
     // Confirmation of combined-only decodes (see
     // RADE_TEXT_COMBINE_CONFIRM_WINDOW), tracked per block index.
@@ -291,11 +349,14 @@ typedef struct RadeTextImpl
         , ldpc(HRA_56_56)
         , rx_combine_enabled(true)
         , rx_total_syms(0)
+        , rx_cycle_blocks(0)
         , rx_combine_confirm(false)
     {
         memset(tx_text, 0, sizeof(tx_text));
         memset(rx_combine_acc, 0, sizeof(rx_combine_acc));
         memset(rx_combine_idx, 0, sizeof(rx_combine_idx));
+        memset(rx_slip, 0, sizeof(rx_slip));
+        memset(rx_recent_syms, 0, sizeof(rx_recent_syms));
         memset(rx_confirm_pending, 0, sizeof(rx_confirm_pending));
         memset(rx_confirm_fields, 0, sizeof(rx_confirm_fields));
         memset(rx_confirm_sym, 0, sizeof(rx_confirm_sym));
@@ -324,10 +385,13 @@ typedef struct RadeTextImpl
         , ldpc(HRA_56_56)
         , rx_combine_enabled(rhs.rx_combine_enabled)
         , rx_total_syms(rhs.rx_total_syms)
+        , rx_cycle_blocks(rhs.rx_cycle_blocks)
         , rx_combine_confirm(rhs.rx_combine_confirm)
     {
         memcpy(rx_combine_acc, rhs.rx_combine_acc, sizeof(rx_combine_acc));
         memcpy(rx_combine_idx, rhs.rx_combine_idx, sizeof(rx_combine_idx));
+        memcpy(rx_slip, rhs.rx_slip, sizeof(rx_slip));
+        memcpy(rx_recent_syms, rhs.rx_recent_syms, sizeof(rx_recent_syms));
         memcpy(rx_confirm_pending, rhs.rx_confirm_pending, sizeof(rx_confirm_pending));
         memcpy(rx_confirm_fields, rhs.rx_confirm_fields, sizeof(rx_confirm_fields));
         memcpy(rx_confirm_sym, rhs.rx_confirm_sym, sizeof(rx_confirm_sym));
@@ -754,6 +818,7 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
     if (fields.lastBlock)
     {
         obj->rx_asm_total_blocks = fields.blockIndex + 1;
+        obj->rx_cycle_blocks = fields.blockIndex + 1;
     }
 
     // Total block count isn't known until a last_block-flagged block has
@@ -859,6 +924,91 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
     return decoded;
 }
 
+// Slip tracking for accumulator b (see RadeTextSlipTracker), given the symbol
+// about to be added at its write position. Moves the write position when the
+// symbols have plainly slipped.
+static void rade_text_track_slip_(rade_text_impl_t *obj, int b, float sym)
+{
+    const int period = (b + 1) * LDPC_TOTAL_SIZE_BITS;
+    if (!obj->rx_combine_enabled || obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
+    {
+        return; // nothing worth keeping yet
+    }
+    if (obj->rx_cycle_blocks > 0 && ((b + 1) % obj->rx_cycle_blocks) != 0)
+    {
+        // Not a whole number of the transmitter's cycles, so it holds no
+        // coherent signal to follow.
+        return;
+    }
+
+    RadeTextSlipTracker &t = obj->rx_slip[b];
+    if (obj->rx_total_syms == RADE_TEXT_COMBINE_MIN_COPIES * period)
+    {
+        // First look: let the averages settle before acting on them.
+        t.holdoff = RADE_TEXT_SLIP_HOLDOFF;
+    }
+    const float *acc = obj->rx_combine_acc[b];
+    const int idx = obj->rx_combine_idx[b];
+    for (int d = -RADE_TEXT_SLIP_MAX; d <= RADE_TEXT_SLIP_MAX; d++)
+    {
+        float held = acc[(idx + d + period) % period];
+        if (d < 0)
+        {
+            // Already rewritten this pass, with the symbol received -d ago.
+            held = (held - obj->rx_recent_syms[-d - 1]) * (1.0f / RADE_TEXT_COMBINE_DECAY);
+        }
+        float &a = t.agree[d + RADE_TEXT_SLIP_MAX];
+        a += RADE_TEXT_SLIP_ALPHA * (sym * held - a);
+        if (d == 0)
+        {
+            t.scale += RADE_TEXT_SLIP_ALPHA * (std::fabs(sym * held) - t.scale);
+        }
+    }
+
+    if (t.holdoff > 0)
+    {
+        t.holdoff--;
+        return;
+    }
+    if (t.agree[RADE_TEXT_SLIP_MAX] >= RADE_TEXT_SLIP_LOCK * t.scale)
+    {
+        t.locked = true;
+    }
+    if (!t.locked)
+    {
+        return;
+    }
+
+    int best = 0;
+    for (int d = -RADE_TEXT_SLIP_MAX; d <= RADE_TEXT_SLIP_MAX; d++)
+    {
+        if (t.agree[d + RADE_TEXT_SLIP_MAX] > t.agree[best + RADE_TEXT_SLIP_MAX])
+        {
+            best = d;
+        }
+    }
+    const float bestAgree = t.agree[best + RADE_TEXT_SLIP_MAX];
+    const float centre = t.agree[RADE_TEXT_SLIP_MAX];
+    if (best == 0 || bestAgree < RADE_TEXT_SLIP_RATIO * t.scale || centre > 0.5f * bestAgree)
+    {
+        return;
+    }
+
+    // This symbol belongs `best` positions from where it was about to go:
+    // write it, and the ones after it, there.
+    obj->rx_combine_idx[b] = (idx + best + period) % period;
+    float moved[2 * RADE_TEXT_SLIP_MAX + 1];
+    for (int d = -RADE_TEXT_SLIP_MAX; d <= RADE_TEXT_SLIP_MAX; d++)
+    {
+        int from = d + best;
+        moved[d + RADE_TEXT_SLIP_MAX] = (from >= -RADE_TEXT_SLIP_MAX && from <= RADE_TEXT_SLIP_MAX) ? t.agree[from + RADE_TEXT_SLIP_MAX] : 0.0f;
+    }
+    memcpy(t.agree, moved, sizeof(t.agree));
+    // The positions behind the new write position weren't just rewritten
+    // with the recent symbols, so give it time before looking again.
+    t.holdoff = RADE_TEXT_SLIP_HOLDOFF;
+}
+
 /* Feed one streamed soft-decision symbol from the RADE decoder. */
 void rade_text_rx_symbol(rade_text_t ptr, float sym)
 {
@@ -870,10 +1020,16 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
 
     for (int b = 0; b < RADE_TEXT_MAX_BLOCKS; b++)
     {
+        rade_text_track_slip_(obj, b, sym);
         float &acc = obj->rx_combine_acc[b][obj->rx_combine_idx[b]];
         acc = RADE_TEXT_COMBINE_DECAY * acc + sym;
         obj->rx_combine_idx[b] = (obj->rx_combine_idx[b] + 1) % ((b + 1) * LDPC_TOTAL_SIZE_BITS);
     }
+    for (int d = RADE_TEXT_SLIP_MAX - 1; d > 0; d--)
+    {
+        obj->rx_recent_syms[d] = obj->rx_recent_syms[d - 1];
+    }
+    obj->rx_recent_syms[0] = sym;
     if (obj->rx_total_syms < INT_MAX)
     {
         obj->rx_total_syms++;
@@ -998,6 +1154,9 @@ void rade_text_rx_reset(rade_text_t ptr)
 
     memset(obj->rx_combine_acc, 0, sizeof(obj->rx_combine_acc));
     memset(obj->rx_combine_idx, 0, sizeof(obj->rx_combine_idx));
+    memset(obj->rx_slip, 0, sizeof(obj->rx_slip));
+    memset(obj->rx_recent_syms, 0, sizeof(obj->rx_recent_syms));
+    obj->rx_cycle_blocks = 0;
     obj->rx_total_syms = 0;
     memset(obj->rx_confirm_pending, 0, sizeof(obj->rx_confirm_pending));
 
