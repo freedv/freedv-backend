@@ -789,6 +789,65 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
     }
 }
 
+// Tests the current, naturally-sliding window (and, where they hold enough
+// copies, the combining accumulators at the same position), ingesting a block
+// that decodes. Returns whether one did.
+static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
+{
+    RadeTextBlockFields fields;
+    bool decoded = rade_text_try_decode_block_(obj, window, &fields);
+
+    // If the raw window didn't decode, try the same window position in
+    // each combining accumulator that has enough copies. All of these
+    // windows are aligned at the same moments as the raw one, so
+    // stopping at the first success keeps it to at most one ingest per
+    // symbol (and thus one RX callback per cycle, as without
+    // combining). Shorter periods go first since they've accumulated
+    // more copies.
+    bool combinedOnly = false;
+    for (int b = 0; !decoded && obj->rx_combine_enabled && b < RADE_TEXT_MAX_BLOCKS; b++)
+    {
+        int period = (b + 1) * LDPC_TOTAL_SIZE_BITS;
+        if (obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
+        {
+            break; // longer periods have even fewer copies
+        }
+
+        float combined[LDPC_TOTAL_SIZE_BITS];
+        int start = obj->rx_combine_idx[b] - LDPC_TOTAL_SIZE_BITS + period;
+        for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
+        {
+            combined[index] = obj->rx_combine_acc[b][(start + index) % period];
+        }
+        decoded = rade_text_try_decode_block_(obj, combined, &fields);
+        combinedOnly = decoded;
+    }
+
+    if (decoded && combinedOnly && obj->rx_combine_confirm)
+    {
+        // Hold until the same block decodes again, codeword-aligned.
+        int bi = fields.blockIndex;
+        int elapsed = obj->rx_total_syms - obj->rx_confirm_sym[bi];
+        bool confirmed =
+            obj->rx_confirm_pending[bi] &&
+            elapsed > 0 && elapsed <= RADE_TEXT_COMBINE_CONFIRM_WINDOW &&
+            (elapsed % LDPC_TOTAL_SIZE_BITS) == 0 &&
+            obj->rx_confirm_fields[bi].lastBlock == fields.lastBlock &&
+            memcmp(obj->rx_confirm_fields[bi].chars, fields.chars, RADE_TEXT_CHARS_PER_BLOCK) == 0;
+
+        obj->rx_confirm_pending[bi] = !confirmed;
+        obj->rx_confirm_fields[bi] = fields;
+        obj->rx_confirm_sym[bi] = obj->rx_total_syms;
+        decoded = confirmed;
+    }
+
+    if (decoded)
+    {
+        rade_text_ingest_block_(obj, fields);
+    }
+    return decoded;
+}
+
 /* Feed one streamed soft-decision symbol from the RADE decoder. */
 void rade_text_rx_symbol(rade_text_t ptr, float sym)
 {
@@ -834,21 +893,40 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
 
     if (justFilled)
     {
-        // First opportunity to decode. The transmitter repeats its block
-        // sequence continuously with no framing between codewords, so this
-        // single buffer already holds full information about whichever
-        // block it landed on -- it's simply a cyclic rotation of that
-        // block's true codeword by however far into it we happened to
-        // start listening. Freeze it and start sweeping rotations a few at
-        // a time on each subsequent call (see ROTATIONS_PER_CALL) instead
-        // of waiting up to another full cycle for the "naturally" aligned
-        // window to slide into place -- and instead of testing all
-        // LDPC_TOTAL_SIZE_BITS rotations in this single call, which would
-        // block this real-time callback for roughly LDPC_TOTAL_SIZE_BITS
+        // First opportunity to decode. The transmitter repeats its block sequence
+        // continuously with no framing between codewords, so for a one-block
+        // message this single buffer already holds the whole codeword -- a cyclic
+        // rotation of it by however far into it we happened to start listening.
+        // (With more blocks it holds the end of one and the start of the next,
+        // which a rotation only decodes when the join is a few symbols off a
+        // boundary, the rest being corrected as errors; other blocks are found by
+        // the live window below as they arrive.) Freeze it and start sweeping
+        // rotations a few at a time on each subsequent call (see
+        // ROTATIONS_PER_CALL) instead of waiting up to another full cycle for the
+        // "naturally" aligned window to slide into place -- and instead of
+        // testing all LDPC_TOTAL_SIZE_BITS rotations in this single call, which
+        // would block this real-time callback for roughly LDPC_TOTAL_SIZE_BITS
         // decode attempts back to back.
         memcpy(obj->rx_sweep_snapshot, window, sizeof(obj->rx_sweep_snapshot));
         obj->rx_sweep_next_rot = 0;
         obj->rx_sweep_num_candidates = 0;
+    }
+
+    // The live window is tested on every symbol, sweep or not. When the
+    // transmitter cycles through more than one block, the first window
+    // straddles two of them, so a block lining up while the sweep runs is
+    // in the snapshot only with some of its neighbour's symbols as errors;
+    // with noise on top the sweep often can't decode it, and it would then
+    // be a whole cycle before it came round again. (The combining
+    // accumulators can't hold two copies of anything during the sweep,
+    // which only follows the first fill, so this is one more decode attempt
+    // per call then.)
+    if (rade_text_try_sliding_window_(obj, window))
+    {
+        // Found from live data, so a sweep still running could only find the
+        // same block again (and a one-block message would be delivered
+        // twice): it's over. Tested before the sweep for the same reason.
+        obj->rx_sweep_next_rot = LDPC_TOTAL_SIZE_BITS;
     }
 
     if (obj->rx_sweep_next_rot < LDPC_TOTAL_SIZE_BITS)
@@ -860,8 +938,8 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
         // (just spread out over several calls rather than all at once)
         // measurably raises the chance that CRC's ~1/256 false-accept rate
         // lets a wrong rotation slip through somewhere in the sweep
-        // (unlike the fallback below, which only ever tests one hypothesis
-        // at a time on fresh data). Guard against that by requiring a
+        // (unlike the live window above, which only ever tests one
+        // hypothesis at a time on fresh data). Guard against that by requiring a
         // *unique* winner across the *entire* sweep, not just the current
         // chunk -- the accept/reject decision is deferred until all
         // LDPC_TOTAL_SIZE_BITS rotations have been tried.
@@ -892,64 +970,6 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
             {
                 rade_text_ingest_block_(obj, obj->rx_sweep_winner);
             }
-        }
-    }
-    else
-    {
-        // No sweep pending or in progress: fall back to testing the
-        // naturally-sliding window on every new symbol, in case noise
-        // caused every rotation tried during the sweep (or since) to fail
-        // to converge/validate.
-        RadeTextBlockFields fields;
-        bool decoded = rade_text_try_decode_block_(obj, window, &fields);
-
-        // If the raw window didn't decode, try the same window position in
-        // each combining accumulator that has enough copies. All of these
-        // windows are aligned at the same moments as the raw one, so
-        // stopping at the first success keeps it to at most one ingest per
-        // symbol (and thus one RX callback per cycle, as without
-        // combining). Shorter periods go first since they've accumulated
-        // more copies.
-        bool combinedOnly = false;
-        for (int b = 0; !decoded && obj->rx_combine_enabled && b < RADE_TEXT_MAX_BLOCKS; b++)
-        {
-            int period = (b + 1) * LDPC_TOTAL_SIZE_BITS;
-            if (obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
-            {
-                break; // longer periods have even fewer copies
-            }
-
-            float combined[LDPC_TOTAL_SIZE_BITS];
-            int start = obj->rx_combine_idx[b] - LDPC_TOTAL_SIZE_BITS + period;
-            for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
-            {
-                combined[index] = obj->rx_combine_acc[b][(start + index) % period];
-            }
-            decoded = rade_text_try_decode_block_(obj, combined, &fields);
-            combinedOnly = decoded;
-        }
-
-        if (decoded && combinedOnly && obj->rx_combine_confirm)
-        {
-            // Hold until the same block decodes again, codeword-aligned.
-            int bi = fields.blockIndex;
-            int elapsed = obj->rx_total_syms - obj->rx_confirm_sym[bi];
-            bool confirmed =
-                obj->rx_confirm_pending[bi] &&
-                elapsed > 0 && elapsed <= RADE_TEXT_COMBINE_CONFIRM_WINDOW &&
-                (elapsed % LDPC_TOTAL_SIZE_BITS) == 0 &&
-                obj->rx_confirm_fields[bi].lastBlock == fields.lastBlock &&
-                memcmp(obj->rx_confirm_fields[bi].chars, fields.chars, RADE_TEXT_CHARS_PER_BLOCK) == 0;
-
-            obj->rx_confirm_pending[bi] = !confirmed;
-            obj->rx_confirm_fields[bi] = fields;
-            obj->rx_confirm_sym[bi] = obj->rx_total_syms;
-            decoded = confirmed;
-        }
-
-        if (decoded)
-        {
-            rade_text_ingest_block_(obj, fields);
         }
     }
 }

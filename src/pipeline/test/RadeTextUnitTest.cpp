@@ -1494,6 +1494,97 @@ static bool test29_generate_concurrent_with_tx_stream()
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 30: A block that lines up while the rotation sweep runs isn't missed.
+//
+// With a multi-block message the first full buffer straddles two blocks.
+// Joining k symbols before block 0's window completes puts that moment k
+// symbols into the sweep (which runs for 13 symbols after the first fill).
+// A rotation of the first buffer is then block 0 with k symbols of block 1
+// in it, which LDPC corrects on a clean signal but often not with noise on
+// top (at sigma 0.4, before the live window was also tested during the sweep,
+// 160 of 200 seeds decoded at k = 4 and 25 of 200 at k = 10). The live window
+// has no such errors, so block 0 must be found when it lines up, and the
+// message delivered once block 1 follows -- a cycle after the join, instead
+// of two. A one-block message joined on its boundary is delivered once, not
+// by the live window and then the sweep as well.
+// ---------------------------------------------------------------------------
+static bool test30_block_aligned_during_sweep()
+{
+    printf("=== Test 30: a block lining up during the sweep is decoded ===\n");
+
+    bool ok = true;
+    const char* cs = "VE3/KG6AOV"; // 10 chars -> 2 blocks
+    int cycleLen = CODEWORD_SYMS * expectedBlocks(cs);
+    const int SEEDS = 10;
+
+    // k = 0 is block 0 lining up on the fill itself; the rest fall inside
+    // the sweep.
+    for (int k : {0, 1, 4, 7, 10, 13}) {
+        int off = (cycleLen - k) % cycleLen;
+        int good = 0;
+        int calls = 0;
+
+        for (int seed = 1; seed <= SEEDS; seed++) {
+            rade_text_t tx = rade_text_create();
+            rade_text_t rx = rade_text_create();
+            rade_text_enable_stats_output(tx, 0);
+            rade_text_enable_stats_output(rx, 0);
+
+            RxState state;
+            rade_text_set_rx_callback(rx, onTextRx, &state);
+
+            rade_text_generate_tx_string(tx, cs, (int)strlen(cs));
+            auto syms = pullSymbols(tx, cycleLen);
+
+            // Block 0 lines up at CODEWORD_SYMS + k symbols, block 1 at
+            // cycleLen + k: feed exactly that much.
+            std::vector<float> feed(cycleLen + k);
+            for (int i = 0; i < (int)feed.size(); i++)
+                feed[i] = syms[(i + off) % cycleLen];
+            std::mt19937 rng(seed);
+            addNoiseToSyms(feed, 0.4f, rng);
+            for (float s : feed) rade_text_rx_symbol(rx, s);
+
+            good += (state.callCount == 1 && state.received == cs);
+            calls += state.callCount;
+
+            rade_text_destroy(tx);
+            rade_text_destroy(rx);
+        }
+
+        bool passed = good == SEEDS;
+        printf("  k=%-3d  sigma=0.4  delivered once and correct: %d/%d (callbacks %d)  %s\n",
+               k, good, SEEDS, calls, passed ? "PASS" : "FAIL");
+        ok &= passed;
+    }
+
+    {
+        const char* one = "K6AQ";
+        rade_text_t tx = rade_text_create();
+        rade_text_t rx = rade_text_create();
+        rade_text_enable_stats_output(tx, 0);
+        rade_text_enable_stats_output(rx, 0);
+
+        RxState state;
+        rade_text_set_rx_callback(rx, onTextRx, &state);
+
+        rade_text_generate_tx_string(tx, one, (int)strlen(one));
+        auto syms = pullSymbols(tx, SWEEP_COMPLETE_SYMS);
+        for (float s : syms) rade_text_rx_symbol(rx, s);
+
+        bool passed = state.callCount == 1 && state.received == one;
+        printf("  %s on its boundary  callCount=%d  %s\n", one, state.callCount, passed ? "PASS" : "FAIL");
+        ok &= passed;
+
+        rade_text_destroy(tx);
+        rade_text_destroy(rx);
+    }
+
+    printf("Block aligned during sweep: %s\n\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1527,6 +1618,7 @@ int main()
     success &= test27_generate_concurrent_with_decode();
     success &= test28_set_callback_concurrent_with_decode();
     success &= test29_generate_concurrent_with_tx_stream();
+    success &= test30_block_aligned_during_sweep();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;
