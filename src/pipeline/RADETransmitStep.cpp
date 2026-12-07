@@ -32,6 +32,7 @@
 //
 //=========================================================================
 
+#include <algorithm>
 #include <cstring>
 #include <cassert>
 #include <cmath>
@@ -61,6 +62,14 @@ using namespace std::chrono_literals;
 #define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / LPCNET_FRAME_SIZE) * rade_n_features_in_out(dv_))
 
 const int RADE_SCALING_FACTOR = 16383;
+
+// A modem output sample as int16. Clamped as rade_c's rade_tx_wav does: past
+// +/-2.0 the product doesn't fit in a short, and converting it would be
+// undefined behaviour (in practice, wrapping to the opposite sign).
+static short RadeSampleToShort_(float sample) FREEDV_NONBLOCKING
+{
+    return (short)std::clamp(sample * RADE_SCALING_FACTOR, -32767.0f, 32767.0f);
+}
 
 // Additional silence added at the end of the EOO block to ensure that it actually gets
 // transmitted out over the air. This was determined experimentally using the FlexRadio
@@ -233,7 +242,7 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
                     for (int index = 0; index < numOut; index++)
                     {
                         // We only need the real component for TX.
-                        radeOutShort_[index] = radeOut_[index].real * RADE_SCALING_FACTOR;
+                        radeOutShort_[index] = RadeSampleToShort_(radeOut_[index].real);
                     }
                     outputSampleFifo_.write(radeOutShort_, numOut);
                     *numOutputSamples = outputSampleFifo_.numUsed();
@@ -264,7 +273,7 @@ void RADETransmitStep::restartVocoder() FREEDV_NONBLOCKING
     memset(eooOutShort_, 0, sizeof(short) * (numEOOSamples + NUM_SAMPLES_SILENCE));
     for (int index = 0; index < numEOOSamples; index++)
     {
-        eooOutShort_[index] = eooOut_[index].real * RADE_SCALING_FACTOR;
+        eooOutShort_[index] = RadeSampleToShort_(eooOut_[index].real);
     }
 
     if (outputSampleFifo_.write(eooOutShort_, numEOOSamples + NUM_SAMPLES_SILENCE) != 0)
