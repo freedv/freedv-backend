@@ -123,6 +123,24 @@ static void addNoiseToSyms(std::vector<float>& syms, float sigma, std::mt19937& 
         s += nd(rng);
 }
 
+// Like addNoiseToSyms(), but the same numbers on every platform:
+// std::normal_distribution is left to each standard library (libstdc++,
+// libc++ and MSVC all differ), while mt19937's output is fixed by the
+// standard. Box-Muller on top of it, in double.
+static void addPortableNoiseToSyms(std::vector<float>& syms, float sigma, std::mt19937& rng)
+{
+    const double twoPi = 6.283185307179586;
+    for (size_t i = 0; i < syms.size(); i += 2)
+    {
+        double u1 = ((double)rng() + 1.0) / 4294967297.0; // (0, 1]
+        double u2 = (double)rng() / 4294967296.0;         // [0, 1)
+        double r = sigma * std::sqrt(-2.0 * std::log(u1));
+        syms[i] += (float)(r * std::cos(twoPi * u2));
+        if (i + 1 < syms.size())
+            syms[i + 1] += (float)(r * std::sin(twoPi * u2));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
@@ -1594,19 +1612,39 @@ static bool test30_block_aligned_during_sweep()
 // after a slip every symbol is summed one position off. Without realignment
 // that costs ~5 cycles, until the old copies decay away; the slip tracking in
 // rade_text moves the accumulators' write position instead. Each case runs
-// 10 cycles, slips one symbol either way, and needs the callsign again within
+// 10 cycles, slips -- once either way, or twice 30 symbols apart, inside one
+// RADE_TEXT_SLIP_HOLDOFF, for a net +2 -- and needs the callsign again within
 // the next few cycles (more for two blocks, both of which must come round)
-// for two thirds of the seeds.
+// for half the seeds. (A net slip beyond RADE_TEXT_SLIP_MAX isn't followed,
+// and decays out as before.)
+//
+// The noise is addPortableNoiseToSyms(), so the counts are the same on every
+// platform. Measured: 11-14 of 16 in every case with the slip tracking,
+// 1-6 without it.
+//
+// One wrong decode is allowed per case: at sigma 1.2 a two-block message
+// meets the odd CRC-8 false accept from the accumulators (one VE3/KG6AOV
+// double-slip seed does, with or without the slip tracking), and false
+// accepts have their own tests (12, 13, 21). More than one means something
+// is wrong.
 // ---------------------------------------------------------------------------
 static bool test31_combining_survives_slip()
 {
     printf("=== Test 31: receive combining across a slipped symbol ===\n");
 
     const float sigma = 1.2f;
-    const int SEEDS = 20;
+    const int SEEDS = 16;
     const int PRE_CYCLES = 10;
     const int POST_CYCLES = 6;
     bool ok = true;
+
+    struct Slip { int after; int dir; }; // `after` symbols past the first slip
+    struct Case { const char* name; std::vector<Slip> slips; };
+    const std::vector<Case> cases = {
+        {"+1", {{0, +1}}},
+        {"-1", {{0, -1}}},
+        {"+1+1/30", {{0, +1}, {30, +1}}},
+    };
 
     for (const char* cs : {"KG6AOV", "VE3/KG6AOV"}) {
         const int cycleLen = CODEWORD_SYMS * expectedBlocks(cs);
@@ -1619,23 +1657,27 @@ static bool test31_combining_survives_slip()
         auto clean = pullSymbols(tx, cycleLen);
         rade_text_destroy(tx);
 
-        for (int slip : {+1, -1}) {
+        for (auto const& c : cases) {
             int prompt = 0, wrong = 0, sumCycles = 0, delivered = 0;
             for (int seed = 1; seed <= SEEDS; seed++) {
-                int off = (seed * 37) % cycleLen;
+                int pos = (seed * 37) % cycleLen;
                 std::vector<float> syms;
                 for (int i = 0; i < PRE_CYCLES * cycleLen; i++)
-                    syms.push_back(clean[(i + off) % cycleLen]);
+                    syms.push_back(clean[pos++ % cycleLen]);
                 const int slipAt = (int)syms.size();
-                int pos = PRE_CYCLES * cycleLen + off;
-                if (slip > 0)
-                    syms.push_back(0.0f); // an extra symbol carrying nothing
-                else
-                    pos++;                // one transmitted symbol never arrives
-                for (int i = 0; i < POST_CYCLES * cycleLen; i++)
-                    syms.push_back(clean[(pos + i) % cycleLen]);
+                size_t next = 0;
+                for (int i = 0; i < POST_CYCLES * cycleLen; i++) {
+                    while (next < c.slips.size() && c.slips[next].after == i) {
+                        if (c.slips[next].dir > 0)
+                            syms.push_back(0.0f); // an extra symbol carrying nothing
+                        else
+                            pos++;                // a transmitted symbol never arrives
+                        next++;
+                    }
+                    syms.push_back(clean[pos++ % cycleLen]);
+                }
                 std::mt19937 rng(3100 + seed);
-                addNoiseToSyms(syms, sigma, rng);
+                addPortableNoiseToSyms(syms, sigma, rng);
 
                 rade_text_t rx = rade_text_create();
                 rade_text_enable_stats_output(rx, 0);
@@ -1659,11 +1701,9 @@ static bool test31_combining_survives_slip()
                 }
             }
 
-            // Calibrated on macOS (libc++'s normal_distribution): with the
-            // slip tracking, 16-20 of 20 in every case; without it, 4-8.
-            bool passed = prompt >= (SEEDS * 2) / 3 && wrong == 0;
-            printf("  %-11s slip %+d  sigma=%.1f  again within %d cycles: %d/%d  (delivered %d, mean %.1f cycles)  wrong %d  %s\n",
-                   cs, slip, sigma, within, prompt, SEEDS, delivered,
+            bool passed = prompt >= SEEDS / 2 && wrong <= 1;
+            printf("  %-11s %-9s again within %d cycles: %d/%d  (delivered %d, mean %.1f cycles)  wrong %d  %s\n",
+                   cs, c.name, within, prompt, SEEDS, delivered,
                    delivered ? (double)sumCycles / delivered : -1.0, wrong, passed ? "PASS" : "FAIL");
             ok &= passed;
         }

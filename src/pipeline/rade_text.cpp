@@ -184,6 +184,12 @@ static constexpr int RADE_TEXT_COMBINE_CONFIRM_WINDOW = 2 * RADE_TEXT_COMBINE_MA
 // centre no longer does, symbols are arriving that many positions early or
 // late, and the accumulator's write position moves to match -- keeping the
 // copies it holds instead of waiting for them to decay.
+//
+// Limits: a net offset beyond RADE_TEXT_SLIP_MAX isn't followed, and after
+// a move the next waits RADE_TEXT_SLIP_HOLDOFF symbols. Slips beyond either
+// fall back to the decay. Two slips close together usually net out within
+// the range before the averages pick up either (test 31 runs two +1s 30
+// symbols apart).
 #ifndef RADE_TEXT_SLIP_MAX
 #define RADE_TEXT_SLIP_MAX 2
 #endif // RADE_TEXT_SLIP_MAX
@@ -818,6 +824,21 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
     if (fields.lastBlock)
     {
         obj->rx_asm_total_blocks = fields.blockIndex + 1;
+        if (obj->rx_cycle_blocks > 0 && obj->rx_cycle_blocks != fields.blockIndex + 1)
+        {
+            // The transmitter's message changed length. Its accumulators
+            // that were coherent under the old cycle need not be now (and
+            // vice versa), so the slip trackers start over rather than act
+            // on averages, or a lock, carried over from the old message.
+            // (Until this block decoded they were still gated by the old
+            // count; that only left trackers running on accumulators that
+            // hold nothing coherent, which a move can't make any worse.)
+            for (int b = 0; b < RADE_TEXT_MAX_BLOCKS; b++)
+            {
+                memset(&obj->rx_slip[b], 0, sizeof(obj->rx_slip[b]));
+                obj->rx_slip[b].holdoff = RADE_TEXT_SLIP_HOLDOFF;
+            }
+        }
         obj->rx_cycle_blocks = fields.blockIndex + 1;
     }
 
