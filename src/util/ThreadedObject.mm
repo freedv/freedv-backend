@@ -54,6 +54,12 @@ ThreadedObject::~ThreadedObject()
     // Wait for anything pending to finish executing.
     waitForAllTasksComplete_();
 
+    // Refuse tasks from here on: the queue is about to be released.
+    // waitForAllTasksComplete_() lifts the suppression when it returns, so that
+    // a base class destructor can still queue its own teardown after a derived
+    // one's wait; nothing may be queued once this destructor is running, though.
+    suppressEnqueue_.store(true, std::memory_order_relaxed);
+
     // Release GCD objects
     dispatch_release(queue_);
 }

@@ -87,8 +87,12 @@ static std::string GetSSLError_()
 TcpConnectionHandler::TcpConnectionHandler()
     : ThreadedObject("TcpConn")
     , enableReconnect_(false)
+    , reconnectStopped_(false)
     , reconnectTimer_(RECONNECT_INTERVAL_MS, [&](ThreadedTimer&) {
-        enqueue_(std::bind(&TcpConnectionHandler::connectImpl_, this));
+        if (!reconnectStopped_.load(std::memory_order_acquire))
+        {
+            enqueue_(std::bind(&TcpConnectionHandler::connectImpl_, this));
+        }
     }, false)
     , socket_(-1)
     , cancelConnect_(false)
@@ -110,7 +114,7 @@ TcpConnectionHandler::TcpConnectionHandler()
 TcpConnectionHandler::~TcpConnectionHandler()
 {
     // Make sure we're disconnected before destroying.
-    enableReconnect_.store(false, std::memory_order_relaxed);
+    stopReconnecting_();
 
     auto fut = disconnect();
     fut.wait();
@@ -149,6 +153,17 @@ std::future<void> TcpConnectionHandler::connect(const char* host, int port, bool
         prom->set_value();
     });
     return fut;
+}
+
+void TcpConnectionHandler::stopReconnecting_()
+{
+    reconnectStopped_.store(true, std::memory_order_release);
+    enableReconnect_.store(false, std::memory_order_relaxed);
+
+    // Waits for a callback that's already running, so anything it queued is
+    // ahead of the caller's wait. A task still in the queue can start the
+    // timer again, but its callback then finds reconnectStopped_ set.
+    reconnectTimer_.stop();
 }
 
 std::future<void> TcpConnectionHandler::disconnect()

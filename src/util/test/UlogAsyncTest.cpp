@@ -22,6 +22,17 @@
 #include <thread>
 #include <vector>
 
+// These tests hand the logger malformed and mismatched format strings on
+// purpose, to check that it renders them safely; ulog_log()'s format attribute
+// would otherwise flag every one of them.
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wformat"
+#pragma clang diagnostic ignored "-Wformat-security"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wformat"
+#pragma GCC diagnostic ignored "-Wformat-security"
+#endif
+
 #if defined(_WIN32)
 #include <io.h>
 #include <fcntl.h>
