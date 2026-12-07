@@ -188,4 +188,10 @@ endif()
 # significantly slower than real-time).
 set_tests_properties(pipeline_MinimalTxRxThreadTest PROPERTIES TIMEOUT 3600)
 
+# The rade_text suite is 31 decodes-plus-combining cases; under TSan on macOS
+# it needed 556s at 80 slip runs and blew the macro's 600s cap at 96. macOS
+# ASan needs 224s for the same binary, so it's the sanitizer's slowdown, not a
+# hang.
+set_tests_properties(pipeline_RadeTextUnitTest PROPERTIES TIMEOUT 1200)
+
 endif(BUILD_BACKEND_UNITTESTS)
