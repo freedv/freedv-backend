@@ -32,8 +32,9 @@ target_include_directories(fdv_audio_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 if(BUILD_BACKEND_UNITTESTS)
 # Real speech from the RADE sources, for tests that need it (see
 # test/SpeechSample.h).
-ExternalProject_Get_Property(build_rade SOURCE_DIR)
-set(RADE_SPEECH_WAV "${SOURCE_DIR}/wav/all.wav")
+# rade_SOURCE_DIR covers the RADE_C_SOURCE_DIR override too; asking the
+# build_rade ExternalProject for it fails when that override skips creating it.
+set(RADE_SPEECH_WAV "${rade_SOURCE_DIR}/wav/all.wav")
 
 macro(DefineUnitTest utName)
     add_executable(${utName} test/${utName}.cpp)
