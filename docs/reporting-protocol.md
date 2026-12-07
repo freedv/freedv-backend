@@ -291,9 +291,11 @@ already live inside this repo's own RADE pipeline steps, not in the application:
 `RADETransmitStep.cpp` calls `rade_tx_set_data_symbol(dv_,
 rade_text_tx_next_symbol(textPtr_))` once per TX frame, and `RADEReceiveStep.cpp` calls
 `rade_text_rx_symbol(textPtr_, dataSym)` once per successfully demodulated data symbol.
-`RADEReceiveStep` also calls `rade_text_rx_reset()` itself when it sees sync drop (§1.9);
-an application that drives `rade_text_rx_symbol()` directly instead of through that step
-has to do the same. Combining is on and confirmation off unless the application changes
+`RADEReceiveStep` also calls `rade_text_rx_reset()` itself when it sees sync drop (§1.9),
+and from its `reset()`; an application that drives `rade_text_rx_symbol()` directly
+instead of through that step has to do the same. One that stops running the step for a
+while without sync dropping — routing received audio elsewhere while it transmits
+half duplex, say — has to `reset()` it when it starts running it again. Combining is on and confirmation off unless the application changes
 them. An application built on top of this repo's pipeline (e.g. `freedv-gui`) only needs
 to:
 

@@ -391,12 +391,57 @@ bool rxTextWithoutCallsignTextState()
     return result;
 }
 
-// reset() part-way through a stream must leave the text decoder working: the
-// callsign still arrives out of the second half, and nothing that isn't the
-// callsign arrives at all. reset() now also discards the decoder's position in
-// the transmitter's cycle, which is what a half-duplex hiatus leaves stale --
-// the combining accumulators index symbols by arrival count, so without it the
-// two halves of the stream get summed as if they carried the same bits.
+// reset() discards the text decoder's position in the transmitter's cycle,
+// which is what a half-duplex hiatus leaves stale: the combining
+// accumulators index symbols by arrival count, so without it the symbols
+// either side of the gap would be summed as if they carried the same bits.
+//
+// Checked directly: one symbol short of a whole codeword is fed to the text
+// decoder, the step is reset, and the last symbol must then decode nothing --
+// it would complete the codeword (and deliver the callsign, as the control
+// without the reset shows) if reset() had left the decoder alone.
+bool rxResetDiscardsTextPosition()
+{
+    constexpr int CODEWORD_SYMS = 112;
+    rade_text_t txText = rade_text_create();
+    rade_text_generate_tx_string(txText, "K6AQ", 4);
+    std::vector<float> syms(CODEWORD_SYMS);
+    for (float& sym : syms) sym = rade_text_tx_next_symbol(txText);
+    rade_text_destroy(txText);
+
+    auto deliveries = [&](bool resetStep) {
+        int got = 0;
+        rade_text_t rxText = rade_text_create();
+        rade_text_set_rx_callback(rxText, +[](rade_text_t, const char*, int, void* state) {
+            (*reinterpret_cast<int*>(state))++;
+        }, &got);
+        RadeSession rxSession;
+        std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
+            rxSession.dv, &rxSession.fargan, rxText,
+            +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
+            +[]() FREEDV_NONBLOCKING { return 0.0f; }));
+        for (int i = 0; i < CODEWORD_SYMS - 1; i++) rade_text_rx_symbol(rxText, syms[i]);
+        if (resetStep) rx->reset();
+        rade_text_rx_symbol(rxText, syms[CODEWORD_SYMS - 1]);
+        rx.reset();
+        rade_text_destroy(rxText);
+        return got;
+    };
+
+    int withoutReset = deliveries(false);
+    int withReset = deliveries(true);
+    bool result = withoutReset == 1 && withReset == 0;
+    if (!result)
+    {
+        std::cerr << "[" << withoutReset << " deliveries without reset (want 1), " << withReset
+                  << " after reset (want 0)]...";
+    }
+    return result;
+}
+
+// And through the modem: reset() half-way through a stream must leave the
+// text decoder working, the callsign arriving again out of the second half
+// alone, and nothing that isn't the callsign arriving at all.
 bool rxResetMidStreamKeepsTextDecoding()
 {
     RadeSession session;
@@ -433,11 +478,13 @@ bool rxResetMidStreamKeepsTextDecoding()
     // decoded, then the step is reset before the second half arrives.
     const size_t half = modem.size() / 2;
     run(*rx, std::vector<short>(modem.begin(), modem.begin() + half));
+    const size_t beforeReset = got.size();
     rx->reset();
     run(*rx, std::vector<short>(modem.begin() + half, modem.end()));
+    rx.reset();
     rade_text_destroy(rxText);
 
-    bool result = !got.empty();
+    bool result = beforeReset > 0 && got.size() > beforeReset;
     for (const std::string& s : got)
     {
         result &= (s == "K6AQ");
@@ -445,7 +492,8 @@ bool rxResetMidStreamKeepsTextDecoding()
 
     if (!result)
     {
-        std::cerr << "[" << got.size() << " deliveries after a mid-stream reset]...";
+        std::cerr << "[" << beforeReset << " deliveries before the reset, " << (got.size() - beforeReset)
+                  << " after]...";
     }
     return result;
 }
@@ -495,6 +543,7 @@ int main()
     TEST_CASE(txRestartQueueOverflowDropsEoo);
     TEST_CASE(rxAppliesFrequencyOffset);
     TEST_CASE(rxTextWithoutCallsignTextState);
+    TEST_CASE(rxResetDiscardsTextPosition);
     TEST_CASE(rxResetMidStreamKeepsTextDecoding);
     TEST_CASE(rxSingleExecuteClampsAtOutputCapacity);
 
