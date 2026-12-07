@@ -120,6 +120,7 @@ void MinimalTxRxThread::initializePipeline_()
             thisObj->sync_.store(step->getSync(), std::memory_order_release); 
         }, +[]() FREEDV_NONBLOCKING { return 0.0f; /* no freq shift */ });
         radeRxStep->setStateObj(this);
+        rxStep_ = radeRxStep;
         pipeline_->appendPipelineStep(radeRxStep);
       
         auto bwExpandStep = new BandwidthExpandStep();
@@ -184,6 +185,7 @@ void* MinimalTxRxThread::Entry()
 
     // The pipeline owns the transmit step; don't leave a dangling pointer to it.
     txStep_.store(nullptr, std::memory_order_release);
+    rxStep_ = nullptr;
 
     // Force pipeline to delete itself when we're done with the thread.
     pipeline_ = nullptr;
@@ -403,6 +405,20 @@ void MinimalTxRxThread::rxProcessing_(IRealtimeHelper* helper) noexcept
     if (!processInputFifo)
     {
         clearFifos_();
+        rxGapSeen_ = true;
+    }
+    else if (rxGapSeen_)
+    {
+        // RX resumes after a hiatus (we were transmitting, so its input was
+        // dropped). That gap is not a whole number of modem frames, so the
+        // text decoder's position in the transmitter's cycle -- and the
+        // combining accumulators built on it -- is stale: reset the step, as
+        // the TX side does when it re-enters TX (deferReset_).
+        rxGapSeen_ = false;
+        if (rxStep_ != nullptr)
+        {
+            rxStep_->reset();
+        }
     }
 
     int nsam_one_speech_frame = (getRxNumSpeechSamples() * outputSampleRate_) / RADE_SPEECH_SAMPLE_RATE;

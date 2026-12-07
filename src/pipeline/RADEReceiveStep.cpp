@@ -345,6 +345,18 @@ void RADEReceiveStep::reset() FREEDV_NONBLOCKING
 {
     inputSampleFifo_.reset();
     pendingFeaturesIdx_ = 0;
+
+    // Our position in the transmitter's text cycle is lost along with the
+    // buffered samples, so the combining accumulators (which index symbols by
+    // arrival count) must restart with it. Nothing else clears them if sync
+    // never visibly dropped: a hiatus while we transmit, for instance, leaves
+    // rade_sync() reporting 1 the moment RX resumes.
+    if (textPtr_ != nullptr)
+    {
+        FREEDV_BEGIN_VERIFIED_SAFE
+            rade_text_rx_reset(textPtr_);
+        FREEDV_END_VERIFIED_SAFE
+    }
 }
 
 void RADEReceiveStep::utFeatureThreadEntry_()

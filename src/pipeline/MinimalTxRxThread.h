@@ -55,6 +55,8 @@ extern "C"
 #include "../pipeline/rade_text.h"
 #include "../pipeline/RADETransmitStep.h"
 
+class RADEReceiveStep;
+
 // TBD - need to wrap in "extern C" to avoid linker errors
 extern "C"
 {
@@ -85,6 +87,8 @@ public:
         , deferReset_(false)
         , radeText_(radeText)
         , txStep_(nullptr)
+        , rxStep_(nullptr)
+        , rxGapSeen_(false)
         , disableProcessing_(false)
     { 
         assert(inputSampleRate_ > 0);
@@ -168,6 +172,12 @@ private:
     // before it deletes it; only the worker dereferences it. Null on an RX
     // thread.
     std::atomic<RADETransmitStep*> txStep_;
+    // The worker's RX step, set when it builds the RX pipeline and only ever
+    // dereferenced by the worker. Null on a TX thread.
+    RADEReceiveStep* rxStep_;
+    // Set while transmitting (RX input is dropped) so the resume can reset the
+    // RX step.
+    bool rxGapSeen_;
     bool disableProcessing_;
     std::atomic<signed char> snr_;
     std::atomic<int> sync_;

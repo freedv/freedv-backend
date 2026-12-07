@@ -13,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#include <string>
 
 #include "RADETransmitStep.h"
 #include "RADEReceiveStep.h"
@@ -390,6 +391,65 @@ bool rxTextWithoutCallsignTextState()
     return result;
 }
 
+// reset() part-way through a stream must leave the text decoder working: the
+// callsign still arrives out of the second half, and nothing that isn't the
+// callsign arrives at all. reset() now also discards the decoder's position in
+// the transmitter's cycle, which is what a half-duplex hiatus leaves stale --
+// the combining accumulators index symbols by arrival count, so without it the
+// two halves of the stream get summed as if they carried the same bits.
+bool rxResetMidStreamKeepsTextDecoding()
+{
+    RadeSession session;
+    rade_text_t txText = rade_text_create();
+    rade_text_generate_tx_string(txText, "K6AQ", 4);
+
+    std::vector<short> modem;
+    {
+        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.encState, txText));
+        modem = run(*tx, makeSpeechLike(RADE_SPEECH_SAMPLE_RATE, 20.0f));
+        tx->restartVocoder();
+        int drained = -1;
+        while (drained != 0)
+        {
+            short* out = tx->execute(nullptr, 0, &drained);
+            if (drained > 0) modem.insert(modem.end(), out, out + drained);
+        }
+    }
+    rade_text_destroy(txText);
+
+    std::vector<std::string> got;
+    rade_text_t rxText = rade_text_create();
+    rade_text_set_rx_callback(rxText, +[](rade_text_t, const char* txt, int length, void* state) {
+        reinterpret_cast<std::vector<std::string>*>(state)->push_back(std::string(txt, length));
+    }, &got);
+
+    RadeSession rxSession;
+    std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
+        rxSession.dv, &rxSession.fargan, rxText,
+        +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
+        +[]() FREEDV_NONBLOCKING { return 0.0f; }));
+
+    // A hiatus half-way through, as going half-duplex is: the first half is
+    // decoded, then the step is reset before the second half arrives.
+    const size_t half = modem.size() / 2;
+    run(*rx, std::vector<short>(modem.begin(), modem.begin() + half));
+    rx->reset();
+    run(*rx, std::vector<short>(modem.begin() + half, modem.end()));
+    rade_text_destroy(rxText);
+
+    bool result = !got.empty();
+    for (const std::string& s : got)
+    {
+        result &= (s == "K6AQ");
+    }
+
+    if (!result)
+    {
+        std::cerr << "[" << got.size() << " deliveries after a mid-stream reset]...";
+    }
+    return result;
+}
+
 // Regression: feeding far more modem audio than the RX step's output buffer
 // can hold in a single execute() call must stop at the buffer's capacity.
 // One rade_rx call supplies up to rade_n_features_in_out(dv_) features and,
@@ -435,6 +495,7 @@ int main()
     TEST_CASE(txRestartQueueOverflowDropsEoo);
     TEST_CASE(rxAppliesFrequencyOffset);
     TEST_CASE(rxTextWithoutCallsignTextState);
+    TEST_CASE(rxResetMidStreamKeepsTextDecoding);
     TEST_CASE(rxSingleExecuteClampsAtOutputCapacity);
 
     rade_finalize();
