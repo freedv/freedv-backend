@@ -687,7 +687,18 @@ static bool rade_text_try_decode_block_(rade_text_impl_t *obj, float *window, Ra
     {
         float *s = &obj->inbound_pending_syms[index];
         float sym_amp = std::fabs(*s);
-        *s /= sym_amp;
+        if (sym_amp == 0.0f)
+        {
+            // No information in this symbol: an LLR of 0, not the NaN that
+            // 0/0 would give and that the decoder would then spread across
+            // every message bit. Happens whenever the modem hands us a data
+            // symbol it never set.
+            *s = 0.0f;
+        }
+        else
+        {
+            *s /= sym_amp;
+        }
         obj->inbound_pending_amps[index] = sym_amp;
     }
 

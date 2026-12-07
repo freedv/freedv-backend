@@ -142,6 +142,13 @@ RADEReceiveStep::RADEReceiveStep(
     featuresOut_ = new float[rade_n_features_in_out(dv_)];
     assert(featuresOut_ != nullptr);
 
+    // V1 writes its EOO soft bits into rade_rx()'s eoo_out argument whenever it
+    // detects an EOO (rade_rx.c memcpy's into it), so hand it a buffer rather
+    // than nullptr; V2 ignores the argument. rade_n_eoo_bits() is 0 for V2.
+    eooBits_ = rade_n_eoo_bits(dv_);
+    eooBitsOut_ = new float[eooBits_ > 0 ? eooBits_ : 1];
+    assert(eooBitsOut_ != nullptr);
+
     pendingFeatures_ = new float[NB_TOTAL_FEATURES];
     assert(pendingFeatures_ != nullptr);
 
@@ -159,6 +166,7 @@ RADEReceiveStep::~RADEReceiveStep()
     delete[] inputBufCplx_;
     delete[] featuresOut_;
     delete[] pendingFeatures_;
+    delete[] eooBitsOut_;
     outputSamples_ = nullptr;
 
     if (featuresFile_ != nullptr)
@@ -237,13 +245,16 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
         int hasEooOut = 0;
 
         FREEDV_BEGIN_VERIFIED_SAFE
-            nout = rade_rx(dv_, featuresOut_, &hasEooOut, nullptr, rxFdmOffset_);
+            nout = rade_rx(dv_, featuresOut_, &hasEooOut, eooBitsOut_, rxFdmOffset_);
 
             // Store current mistune state (for use by clients to show tuning arrows).
             currentMistuneState_.store(rade_mistune(dv_), std::memory_order_release);
         FREEDV_END_VERIFIED_SAFE
 
-        if (nout > 0 && textPtr_ != nullptr)
+        // The streamed data symbol is V2 only: with a V1 handle
+        // rade_rx_get_data_symbol() returns 0.0f, so feeding it would push a
+        // symbol stream of nothing into the text decoder.
+        if (nout > 0 && (textPtr_ != nullptr) && (eooBits_ == 0))
         {
             float dataSym = 0.0f;
             FREEDV_BEGIN_VERIFIED_SAFE

@@ -98,6 +98,8 @@ private:
     RADE_COMP* inputBufCplx_;
     short* inputBuf_;
     float* featuresOut_;
+    int eooBits_;
+    float* eooBitsOut_;
     std::unique_ptr<short[]> outputSamples_;
     
     GenericFIFO<float>* utFeatures_;
