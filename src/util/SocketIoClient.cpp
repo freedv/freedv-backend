@@ -55,8 +55,10 @@ SocketIoClient::~SocketIoClient()
     });
     
     // Note: not currently done in the underlying object due to
-    // "pure virtual" function exceptions.
-    enableReconnect_.store(false, std::memory_order_relaxed);
+    // "pure virtual" function exceptions. Stopping the reconnect timer here
+    // rather than in ~TcpConnectionHandler also keeps it from queueing a
+    // connectImpl_() (whose onConnect_() is ours) after the wait below.
+    stopReconnecting_();
     auto fut = disconnect();
     fut.wait();
 
