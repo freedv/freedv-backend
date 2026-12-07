@@ -35,7 +35,10 @@ ExternalProject_Add(build_ebur128
    GIT_SUBMODULES_RECURSE NO
    CMAKE_ARGS ${EBUR128_CMAKE_ARGS}
    CMAKE_CACHE_ARGS -DCMAKE_BUILD_TYPE:STRING=Release -DCMAKE_OSX_DEPLOYMENT_TARGET:STRING=${CMAKE_OSX_DEPLOYMENT_TARGET} -DCMAKE_OSX_ARCHITECTURES:STRING=${CMAKE_OSX_ARCHITECTURES}
-   PATCH_COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Ebur128_CMake.patch
+   # The patch step re-runs whenever its command changes (e.g. this build tree
+   # is pointed at another checkout of this repository), against a tree that's
+   # already patched; see apply_if_needed.cmake.
+   PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/Ebur128_CMake.patch -P ${CMAKE_CURRENT_LIST_DIR}/patches/apply_if_needed.cmake
    INSTALL_COMMAND ""
    UPDATE_DISCONNECTED 1
 )
