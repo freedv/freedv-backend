@@ -1622,11 +1622,11 @@ static bool test30_block_aligned_during_sweep()
 // platform. Measured: 11-14 of 16 in every case with the slip tracking,
 // 1-6 without it.
 //
-// One wrong decode is allowed per case: at sigma 1.2 a two-block message
-// meets the odd CRC-8 false accept from the accumulators (one VE3/KG6AOV
-// double-slip seed does, with or without the slip tracking), and false
-// accepts have their own tests (12, 13, 21). More than one means something
-// is wrong.
+// One wrong decode is allowed across the whole test: at sigma 1.2 a two-block
+// message meets the odd CRC-8 false accept from the accumulators (one
+// VE3/KG6AOV double-slip seed does, with or without the slip tracking), and
+// false accepts have their own tests (12, 13, 21). Anything that corrupts a
+// window per case, or more, fails.
 // ---------------------------------------------------------------------------
 static bool test31_combining_survives_slip()
 {
@@ -1637,6 +1637,7 @@ static bool test31_combining_survives_slip()
     const int PRE_CYCLES = 10;
     const int POST_CYCLES = 6;
     bool ok = true;
+    int totalWrong = 0;
 
     struct Slip { int after; int dir; }; // `after` symbols past the first slip
     struct Case { const char* name; std::vector<Slip> slips; };
@@ -1701,7 +1702,8 @@ static bool test31_combining_survives_slip()
                 }
             }
 
-            bool passed = prompt >= SEEDS / 2 && wrong <= 1;
+            totalWrong += wrong;
+            bool passed = prompt >= SEEDS / 2;
             printf("  %-11s %-9s again within %d cycles: %d/%d  (delivered %d, mean %.1f cycles)  wrong %d  %s\n",
                    cs, c.name, within, prompt, SEEDS, delivered,
                    delivered ? (double)sumCycles / delivered : -1.0, wrong, passed ? "PASS" : "FAIL");
@@ -1709,8 +1711,79 @@ static bool test31_combining_survives_slip()
         }
     }
 
+    if (totalWrong > 1) {
+        printf("  %d wrong decodes in all (at most 1 allowed)  FAIL\n", totalWrong);
+        ok = false;
+    }
     printf("Combining across a slip: %s\n\n", ok ? "PASS" : "FAIL");
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 32: combining follows a change of message.
+//
+// The transmitter goes from a one-block callsign to a two-block one without
+// the receiver losing sync. The accumulators are full of the old message,
+// which decays out as the new one builds up; the slip trackers, locked on
+// the old message, must not take the noise they then see for slips. They
+// used to: every tracker made a false move every holdoff or so, keeping the
+// new message from building up, until RADE_TEXT_SLIP_UNLOCK let a tracker
+// whose agreement has fallen away everywhere stop following. Measured (24
+// seeds, 8 cycles of the new message): 10 with it, as before there was any
+// slip tracking; 3 without. Same portable noise as test 31.
+// ---------------------------------------------------------------------------
+static bool test32_combining_follows_message_change()
+{
+    printf("=== Test 32: receive combining across a change of message ===\n");
+
+    const float sigma = 1.2f;
+    const int SEEDS = 24;
+    const char* before = "KG6AQ";
+    const char* after = "VE3/KG6AOV";
+    const int lenBefore = CODEWORD_SYMS * expectedBlocks(before);
+    const int lenAfter = CODEWORD_SYMS * expectedBlocks(after);
+
+    rade_text_t tx = rade_text_create();
+    rade_text_enable_stats_output(tx, 0);
+    rade_text_generate_tx_string(tx, before, (int)strlen(before));
+    auto cleanBefore = pullSymbols(tx, lenBefore);
+    rade_text_generate_tx_string(tx, after, (int)strlen(after));
+    auto cleanAfter = pullSymbols(tx, lenAfter);
+    rade_text_destroy(tx);
+
+    int got = 0, wrong = 0;
+    for (int seed = 1; seed <= SEEDS; seed++) {
+        std::vector<float> syms;
+        int pos = (seed * 37) % lenBefore;
+        for (int i = 0; i < 10 * lenBefore; i++) syms.push_back(cleanBefore[pos++ % lenBefore]);
+        const int changeAt = (int)syms.size();
+        pos = (seed * 53) % lenAfter;
+        for (int i = 0; i < 8 * lenAfter; i++) syms.push_back(cleanAfter[pos++ % lenAfter]);
+        std::mt19937 rng(5100 + seed);
+        addPortableNoiseToSyms(syms, sigma, rng);
+
+        rade_text_t rx = rade_text_create();
+        rade_text_enable_stats_output(rx, 0);
+        RxState state;
+        rade_text_set_rx_callback(rx, onTextRx, &state);
+        bool newOne = false;
+        for (int i = 0; i < (int)syms.size(); i++) {
+            int callsBefore = state.callCount;
+            rade_text_rx_symbol(rx, syms[i]);
+            if (state.callCount > callsBefore) {
+                if (state.received != before && state.received != after) wrong++;
+                if (i >= changeAt && state.received == after) newOne = true;
+            }
+        }
+        rade_text_destroy(rx);
+        got += newOne;
+    }
+
+    bool passed = got >= 7 && wrong == 0;
+    printf("  %s -> %s  sigma=%.1f  new callsign within 8 cycles: %d/%d  wrong %d  %s\n",
+           before, after, sigma, got, SEEDS, wrong, passed ? "PASS" : "FAIL");
+    printf("Combining across a change of message: %s\n\n", passed ? "PASS" : "FAIL");
+    return passed;
 }
 
 int main()
@@ -1748,6 +1821,7 @@ int main()
     success &= test29_generate_concurrent_with_tx_stream();
     success &= test30_block_aligned_during_sweep();
     success &= test31_combining_survives_slip();
+    success &= test32_combining_follows_message_change();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;

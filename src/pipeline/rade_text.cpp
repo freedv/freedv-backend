@@ -185,6 +185,13 @@ static constexpr int RADE_TEXT_COMBINE_CONFIRM_WINDOW = 2 * RADE_TEXT_COMBINE_MA
 // late, and the accumulator's write position moves to match -- keeping the
 // copies it holds instead of waiting for them to decay.
 //
+// A slip shows as the centre's agreement falling while a neighbour's rises;
+// when the transmitter changes message, all of them fall together instead,
+// and the tracker unlocks (RADE_TEXT_SLIP_UNLOCK) until the new message has
+// built up enough to lock on again. That also covers a change of message
+// length, before the new length is known: accumulators that held the old
+// message coherently but don't hold the new one unlock rather than wander.
+//
 // Limits: a net offset beyond RADE_TEXT_SLIP_MAX isn't followed, and after
 // a move the next waits RADE_TEXT_SLIP_HOLDOFF symbols. Slips beyond either
 // fall back to the decay. Two slips close together usually net out within
@@ -202,6 +209,9 @@ static constexpr int RADE_TEXT_COMBINE_CONFIRM_WINDOW = 2 * RADE_TEXT_COMBINE_MA
 #ifndef RADE_TEXT_SLIP_LOCK
 #define RADE_TEXT_SLIP_LOCK 0.6f
 #endif // RADE_TEXT_SLIP_LOCK
+#ifndef RADE_TEXT_SLIP_UNLOCK
+#define RADE_TEXT_SLIP_UNLOCK 0.1f
+#endif // RADE_TEXT_SLIP_UNLOCK
 #ifndef RADE_TEXT_SLIP_HOLDOFF
 #define RADE_TEXT_SLIP_HOLDOFF 64
 #endif // RADE_TEXT_SLIP_HOLDOFF
@@ -216,10 +226,12 @@ struct RadeTextSlipTracker
     float scale;
     // Symbols until the next move may be considered.
     int holdoff;
-    // Whether the centre has ever agreed strongly (RADE_TEXT_SLIP_LOCK):
-    // only then does the accumulator hold a signal worth moving to follow.
-    // One whose period isn't the transmitter's cycle never does, and its
-    // offsets agreeing by chance would otherwise move it about.
+    // Whether the centre has agreed strongly (RADE_TEXT_SLIP_LOCK) since
+    // agreement last fell away everywhere (RADE_TEXT_SLIP_UNLOCK): only then
+    // does the accumulator hold a signal worth moving to follow. One whose
+    // period isn't the transmitter's cycle never does, nor one still full of
+    // a message no longer being sent, and offsets agreeing by chance would
+    // otherwise move it about.
     bool locked;
 };
 
@@ -824,21 +836,6 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
     if (fields.lastBlock)
     {
         obj->rx_asm_total_blocks = fields.blockIndex + 1;
-        if (obj->rx_cycle_blocks > 0 && obj->rx_cycle_blocks != fields.blockIndex + 1)
-        {
-            // The transmitter's message changed length. Its accumulators
-            // that were coherent under the old cycle need not be now (and
-            // vice versa), so the slip trackers start over rather than act
-            // on averages, or a lock, carried over from the old message.
-            // (Until this block decoded they were still gated by the old
-            // count; that only left trackers running on accumulators that
-            // hold nothing coherent, which a move can't make any worse.)
-            for (int b = 0; b < RADE_TEXT_MAX_BLOCKS; b++)
-            {
-                memset(&obj->rx_slip[b], 0, sizeof(obj->rx_slip[b]));
-                obj->rx_slip[b].holdoff = RADE_TEXT_SLIP_HOLDOFF;
-            }
-        }
         obj->rx_cycle_blocks = fields.blockIndex + 1;
     }
 
@@ -1010,6 +1007,16 @@ static void rade_text_track_slip_(rade_text_impl_t *obj, int b, float sym)
     }
     const float bestAgree = t.agree[best + RADE_TEXT_SLIP_MAX];
     const float centre = t.agree[RADE_TEXT_SLIP_MAX];
+    if (centre < RADE_TEXT_SLIP_UNLOCK * t.scale && bestAgree < RADE_TEXT_SLIP_RATIO * t.scale)
+    {
+        // Nothing agrees any more: what it holds is no longer what's being
+        // sent (a new message), rather than slipped. Stop following until
+        // the new content has built up enough to lock again; left locked,
+        // the averages are noise, and their excursions make a false move
+        // every holdoff or so, which keeps the new message from building up.
+        t.locked = false;
+        return;
+    }
     if (best == 0 || bestAgree < RADE_TEXT_SLIP_RATIO * t.scale || centre > 0.5f * bestAgree)
     {
         return;

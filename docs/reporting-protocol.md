@@ -278,9 +278,10 @@ the steady-state gain equals about 5.7 equally weighted copies.
   once the centre has agreed strongly at least once, a neighbour that clearly agrees
   while the centre no longer does moves the write position by that offset, keeping the
   copies already held. Moves are at least `RADE_TEXT_SLIP_HOLDOFF = 64` symbols apart.
-  A net slip of more than 2 is not followed and costs the decay as before. When a
-  message of a different length decodes, the trackers start over, since which
-  accumulators hold a coherent signal has changed.
+  A net slip of more than 2 is not followed and costs the decay as before. When the
+  centre and every neighbour stop agreeing together, the accumulator holds a message
+  that's no longer being sent rather than a slipped one, and its tracker unlocks
+  until the new message builds up enough to lock again.
 
 **Loss of sync.** `rade_text_rx_reset()` discards all of this — the sliding window, any
 sweep in progress, the accumulators and partial reassembly — and must be called whenever
