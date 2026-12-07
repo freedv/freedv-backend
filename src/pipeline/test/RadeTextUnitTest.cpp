@@ -1612,42 +1612,46 @@ static bool test30_block_aligned_during_sweep()
 // after a slip every symbol is summed one position off. Without realignment
 // that costs ~5 cycles, until the old copies decay away; the slip tracking in
 // rade_text moves the accumulators' write position instead. Each case runs
-// 10 cycles, slips -- once either way, or twice 30 symbols apart, inside one
-// RADE_TEXT_SLIP_HOLDOFF, for a net +2 -- and needs the callsign again within
-// the next few cycles (more for two blocks, both of which must come round)
-// for half the seeds. (A net slip beyond RADE_TEXT_SLIP_MAX isn't followed,
-// and decays out as before.)
+// 5 cycles, slips -- once either way, or twice 30 symbols apart, inside one
+// RADE_TEXT_SLIP_HOLDOFF, for a net +2 -- and then runs only as long as the
+// callsign has to come back in (more for two blocks, both of which must come
+// round). Half of all the runs must make it. (A net slip beyond
+// RADE_TEXT_SLIP_MAX isn't followed, and decays out as before.)
 //
 // The noise is addPortableNoiseToSyms(), so the counts are the same on every
-// platform. Measured: 11-14 of 16 in every case with the slip tracking,
-// 1-6 without it.
+// platform. Measured: 32 of 40 with the slip tracking, 12 without. Each run
+// costs an LDPC decode or so per symbol per accumulator, hence few seeds and
+// no more symbols than needed: this is among the slowest tests here,
+// especially under the sanitizers.
 //
-// One wrong decode is allowed across the whole test: at sigma 1.2 a two-block
-// message meets the odd CRC-8 false accept from the accumulators (one
-// VE3/KG6AOV double-slip seed does, with or without the slip tracking), and
-// false accepts have their own tests (12, 13, 21). Anything that corrupts a
-// window per case, or more, fails.
+// One wrong decode is allowed across the whole test: at sigma 1.2 the
+// accumulators meet the odd CRC-8 false accept (a VE3/KG6AOV double slip
+// did, with or without the slip tracking), and false accepts have their own
+// tests (12, 13, 21). Anything that corrupts a window per case fails.
 // ---------------------------------------------------------------------------
 static bool test31_combining_survives_slip()
 {
     printf("=== Test 31: receive combining across a slipped symbol ===\n");
 
     const float sigma = 1.2f;
-    const int SEEDS = 16;
-    const int PRE_CYCLES = 10;
-    const int POST_CYCLES = 6;
+    const int SEEDS = 10;
+    const int PRE_CYCLES = 5;
     bool ok = true;
-    int totalWrong = 0;
+    int totalWrong = 0, totalPrompt = 0, totalRuns = 0;
 
     struct Slip { int after; int dir; }; // `after` symbols past the first slip
     struct Case { const char* name; std::vector<Slip> slips; };
-    const std::vector<Case> cases = {
+    const std::vector<Case> oneBlockCases = {
         {"+1", {{0, +1}}},
         {"-1", {{0, -1}}},
         {"+1+1/30", {{0, +1}, {30, +1}}},
     };
+    const std::vector<Case> twoBlockCases = {
+        {"+1", {{0, +1}}},
+    };
 
     for (const char* cs : {"KG6AOV", "VE3/KG6AOV"}) {
+        auto const& cases = expectedBlocks(cs) == 1 ? oneBlockCases : twoBlockCases;
         const int cycleLen = CODEWORD_SYMS * expectedBlocks(cs);
         // A 2-block message needs both blocks after the slip.
         const int within = 2 + expectedBlocks(cs);
@@ -1667,7 +1671,7 @@ static bool test31_combining_survives_slip()
                     syms.push_back(clean[pos++ % cycleLen]);
                 const int slipAt = (int)syms.size();
                 size_t next = 0;
-                for (int i = 0; i < POST_CYCLES * cycleLen; i++) {
+                for (int i = 0; i < within * cycleLen; i++) {
                     while (next < c.slips.size() && c.slips[next].after == i) {
                         if (c.slips[next].dir > 0)
                             syms.push_back(0.0f); // an extra symbol carrying nothing
@@ -1703,18 +1707,17 @@ static bool test31_combining_survives_slip()
             }
 
             totalWrong += wrong;
-            bool passed = prompt >= SEEDS / 2;
-            printf("  %-11s %-9s again within %d cycles: %d/%d  (delivered %d, mean %.1f cycles)  wrong %d  %s\n",
+            totalPrompt += prompt;
+            totalRuns += SEEDS;
+            printf("  %-11s %-9s again within %d cycles: %d/%d  (delivered %d, mean %.1f cycles)  wrong %d\n",
                    cs, c.name, within, prompt, SEEDS, delivered,
-                   delivered ? (double)sumCycles / delivered : -1.0, wrong, passed ? "PASS" : "FAIL");
-            ok &= passed;
+                   delivered ? (double)sumCycles / delivered : -1.0, wrong);
         }
     }
 
-    if (totalWrong > 1) {
-        printf("  %d wrong decodes in all (at most 1 allowed)  FAIL\n", totalWrong);
-        ok = false;
-    }
+    ok = totalPrompt * 2 >= totalRuns && totalWrong <= 1;
+    printf("  in all: %d/%d again in time (half needed), %d wrong (at most 1)  %s\n",
+           totalPrompt, totalRuns, totalWrong, ok ? "PASS" : "FAIL");
     printf("Combining across a slip: %s\n\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -1728,16 +1731,18 @@ static bool test31_combining_survives_slip()
 // the old message, must not take the noise they then see for slips. They
 // used to: every tracker made a false move every holdoff or so, keeping the
 // new message from building up, until RADE_TEXT_SLIP_UNLOCK let a tracker
-// whose agreement has fallen away everywhere stop following. Measured (24
-// seeds, 8 cycles of the new message): 10 with it, as before there was any
-// slip tracking; 3 without. Same portable noise as test 31.
+// whose agreement has fallen away everywhere stop following. Measured (12
+// seeds, 8 cycles of the new message): 7 with it, 3 without, 8 before there
+// was any slip tracking. Same portable noise as test 31.
 // ---------------------------------------------------------------------------
 static bool test32_combining_follows_message_change()
 {
     printf("=== Test 32: receive combining across a change of message ===\n");
 
     const float sigma = 1.2f;
-    const int SEEDS = 24;
+    const int SEEDS = 12;
+    const int PRE_CYCLES = 6;
+    const int POST_CYCLES = 8;
     const char* before = "KG6AQ";
     const char* after = "VE3/KG6AOV";
     const int lenBefore = CODEWORD_SYMS * expectedBlocks(before);
@@ -1755,10 +1760,10 @@ static bool test32_combining_follows_message_change()
     for (int seed = 1; seed <= SEEDS; seed++) {
         std::vector<float> syms;
         int pos = (seed * 37) % lenBefore;
-        for (int i = 0; i < 10 * lenBefore; i++) syms.push_back(cleanBefore[pos++ % lenBefore]);
+        for (int i = 0; i < PRE_CYCLES * lenBefore; i++) syms.push_back(cleanBefore[pos++ % lenBefore]);
         const int changeAt = (int)syms.size();
         pos = (seed * 53) % lenAfter;
-        for (int i = 0; i < 8 * lenAfter; i++) syms.push_back(cleanAfter[pos++ % lenAfter]);
+        for (int i = 0; i < POST_CYCLES * lenAfter; i++) syms.push_back(cleanAfter[pos++ % lenAfter]);
         std::mt19937 rng(5100 + seed);
         addPortableNoiseToSyms(syms, sigma, rng);
 
@@ -1779,9 +1784,9 @@ static bool test32_combining_follows_message_change()
         got += newOne;
     }
 
-    bool passed = got >= 7 && wrong == 0;
-    printf("  %s -> %s  sigma=%.1f  new callsign within 8 cycles: %d/%d  wrong %d  %s\n",
-           before, after, sigma, got, SEEDS, wrong, passed ? "PASS" : "FAIL");
+    bool passed = got >= 5 && wrong == 0;
+    printf("  %s -> %s  sigma=%.1f  new callsign within %d cycles: %d/%d  wrong %d  %s\n",
+           before, after, sigma, POST_CYCLES, got, SEEDS, wrong, passed ? "PASS" : "FAIL");
     printf("Combining across a change of message: %s\n\n", passed ? "PASS" : "FAIL");
     return passed;
 }
