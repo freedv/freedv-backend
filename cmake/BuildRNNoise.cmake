@@ -38,7 +38,9 @@ endif (CMAKE_CROSSCOMPILING)
 #   default build, which compiles out the float weights it would be used with.)
 # - The model's source files kept in the repository, so that building doesn't
 #   download the model from media.xiph.org (and fail whenever that's down).
-# Pinned to a commit so builds don't change underneath us.
+# Pinned to a commit so builds don't change underneath us. The commit is on the
+# fork's arm-rtcd branch, not its main, so it's also tagged (freedv-1) to keep it
+# fetchable if that branch is deleted or rewritten; tag any commit moved to here.
 set(RNNOISE_REPO https://github.com/freedv/rnnoise.git)
 set(RNNOISE_GIT_TAG fc853c0d8520e7d27d3c4347cd599eb4cc0f4387)
 

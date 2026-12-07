@@ -21,6 +21,12 @@ set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DBUILD_OSX_UNIVERSAL=${BUILD_OSX_UNIVERS
 set(RADE_C_SOURCE_DIR "" CACHE PATH "Path to an already-built local rade_c checkout to link against instead of downloading and building rade_c. Must have been configured/built with this same project's RADE_CMAKE_ARGS (see BuildRADE.cmake). Requires RADE_C_BINARY_DIR to also be set.")
 set(RADE_C_BINARY_DIR "" CACHE PATH "Path to the build directory produced by building the rade_c checkout referenced by RADE_C_SOURCE_DIR (contains librade and the bundled opus/fargan build artifacts). Requires RADE_C_SOURCE_DIR to also be set.")
 
+# Pinned to a commit so builds don't change underneath us: rade_c has no
+# releases, and its main branch moves (V2 work lands there). This is main as of
+# 2026-11-30, which CI here last passed with (2026-12-03); move it deliberately,
+# re-running the tests.
+set(RADE_C_GIT_TAG 79e3374f1cebd8bbccf037243c7f6d83b1ebac14)
+
 if(RADE_C_SOURCE_DIR OR RADE_C_BINARY_DIR)
     if(NOT RADE_C_SOURCE_DIR OR NOT RADE_C_BINARY_DIR)
         message(FATAL_ERROR "RADE_C_SOURCE_DIR and RADE_C_BINARY_DIR must both be set to link a local rade_c build.")
@@ -53,7 +59,7 @@ else()
        SOURCE_DIR rade_src
        BINARY_DIR rade_build
        GIT_REPOSITORY https://github.com/freedv/rade_c
-       GIT_TAG main
+       GIT_TAG ${RADE_C_GIT_TAG}
        GIT_SUBMODULES ""
        GIT_SUBMODULES_RECURSE NO
        CMAKE_ARGS ${RADE_CMAKE_ARGS}

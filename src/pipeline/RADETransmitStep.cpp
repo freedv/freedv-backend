@@ -256,8 +256,10 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
 
                     for (int index = 0; index < numOut; index++)
                     {
-                        // We only need the real component for TX.
-                        radeOutShort_[index] = radeOut_[index].real * RADE_INT16_SCALE;
+                        // We only need the real component for TX. (Clamped:
+                        // past +/-2.0 it doesn't fit in a short.)
+                        ConvertSingleSampleToIntSampleType_<short, float, (short)RADE_INT16_SCALE>(
+                            &radeOut_[index].real, &radeOutShort_[index]);
                     }
                     outputSampleFifo_.write(radeOutShort_, numOut);
                     *numOutputSamples = outputSampleFifo_.numUsed();
@@ -288,7 +290,8 @@ void RADETransmitStep::restartVocoder() FREEDV_NONBLOCKING
     memset(eooOutShort_, 0, sizeof(short) * (numEOOSamples + NUM_SAMPLES_SILENCE));
     for (int index = 0; index < numEOOSamples; index++)
     {
-        eooOutShort_[index] = eooOut_[index].real * RADE_INT16_SCALE;
+        ConvertSingleSampleToIntSampleType_<short, float, (short)RADE_INT16_SCALE>(
+            &eooOut_[index].real, &eooOutShort_[index]);
     }
 
     if (outputSampleFifo_.write(eooOutShort_, numEOOSamples + NUM_SAMPLES_SILENCE) != 0)
