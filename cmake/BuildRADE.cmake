@@ -19,12 +19,18 @@ if(CMAKE_CXX_COMPILER_LAUNCHER)
     set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER})
 endif()
 
+# Pinned to a commit so builds don't change underneath us: rade_c has no
+# releases, and its main branch moves (V2 work lands there). This is main as of
+# 2026-11-30, which CI here last passed with (2026-12-03); move it deliberately,
+# re-running the tests.
+set(RADE_C_GIT_TAG 79e3374f1cebd8bbccf037243c7f6d83b1ebac14)
+
 include(ExternalProject)
 ExternalProject_Add(build_rade
    SOURCE_DIR rade_src
    BINARY_DIR rade_build
    GIT_REPOSITORY https://github.com/freedv/rade_c
-   GIT_TAG main
+   GIT_TAG ${RADE_C_GIT_TAG}
    GIT_SUBMODULES ""
    GIT_SUBMODULES_RECURSE NO
    CMAKE_ARGS ${RADE_CMAKE_ARGS}
