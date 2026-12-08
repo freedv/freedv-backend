@@ -1097,12 +1097,15 @@ static bool test25_set_callback_concurrent_with_decode()
 
     std::atomic<bool> go{false};
     std::atomic<bool> done{false};
+    // Set once the reconfig thread has installed its first callback.
+    std::atomic<bool> installed{false};
 
     std::thread reconfig([&]() {
         while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
         while (!done.load(std::memory_order_acquire))
         {
             rade_text_set_rx_callback(rx, checkPairA, &a);
+            installed.store(true, std::memory_order_release);
             rade_text_enable_stats_output(rx, 0);
             rade_text_set_rx_callback(rx, checkPairB, &b);
             rade_text_enable_stats_output(rx, 1);
@@ -1110,6 +1113,11 @@ static bool test25_set_callback_concurrent_with_decode()
     });
 
     go.store(true, std::memory_order_release);
+    // Don't decode until that first callback exists. rx starts with none, so
+    // on a runner that doesn't schedule the reconfig thread quickly every
+    // decode below delivers to nobody and both counters read 0 -- the failure
+    // this test showed on a contended macOS runner.
+    while (!installed.load(std::memory_order_acquire)) std::this_thread::yield();
     for (int i = 0; i < 1500; i++) rade_text_rx(rx, rxSyms, TOTAL_SYMS);
     done.store(true, std::memory_order_release);
     reconfig.join();
