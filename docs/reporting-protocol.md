@@ -242,6 +242,9 @@ rotation of it is a codeword.
   going half-duplex for a while. The combining accumulators index symbols by
   arrival count, so without a reset they would sum symbols from either side of
   such a gap as though they carried the same bit.
+  Call it from the thread that calls `rade_text_rx_symbol()`: unlike the
+  `rade_text_enable_*()` calls it takes no lock, so it can't run while symbols
+  are being fed.
 
 **Receive combining** (on by default; `rade_text_enable_rx_combining()`). The
 transmitter repeats its block cycle back to back, so the symbol received at time *k*

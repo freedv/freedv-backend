@@ -78,7 +78,12 @@ extern "C"
 
     /* Discard all RX state (partially received symbols, combined copies and
        partially reassembled messages). Call when the modem loses sync, since
-       the position within the transmitter's cycle is unknown afterward. */
+       the position within the transmitter's cycle is unknown afterward, and
+       from a pipeline step's reset() when the stream paused without sync
+       visibly dropping (reporting-protocol.md 1.9). Unlike the enable_*()
+       calls, this one rewrites the whole RX state under no lock, so it must
+       not run alongside rade_text_rx_symbol(): call it from the thread that
+       feeds symbols. */
     void rade_text_rx_reset(rade_text_t ptr);
 
     /* Whether to coherently combine repeated copies of the transmitted
