@@ -210,6 +210,23 @@ int __wrap_SSL_set1_host(SSL* ssl, const char* host)
     }
     return __real_SSL_set1_host(ssl, host);
 }
+
+#if defined(OPENSSL_USE_VER_4_DEPRECATED_FNS)
+// OpenSSL 4 deprecates SSL_set1_host(), and under that define production sets
+// the hostname with SSL_set1_dnsname() instead (see TcpConnectionHandler.cpp),
+// so the same arm has to wrap the new name: on an OpenSSL 4 host nothing else
+// fails Test 72's setup.
+int __real_SSL_set1_dnsname(SSL* ssl, const char* dnsname);
+int __wrap_SSL_set1_dnsname(SSL* ssl, const char* dnsname)
+{
+    if (sslSet1HostFailOnce_.exchange(0))
+    {
+        fprintf(stderr, "[fault] SSL_set1_dnsname -> 0\n");
+        return 0;
+    }
+    return __real_SSL_set1_dnsname(ssl, dnsname);
+}
+#endif // defined(OPENSSL_USE_VER_4_DEPRECATED_FNS)
 #endif // defined(ENABLE_TLS_SUPPORT)
 
 } // extern "C"
