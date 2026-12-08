@@ -1407,6 +1407,8 @@ static bool test28_set_callback_concurrent_with_decode()
 
     std::atomic<bool> go{false};
     std::atomic<bool> done{false};
+    // Set once the reconfig thread has installed its first callback.
+    std::atomic<bool> installed{false};
 
     std::thread reconfig([&]() {
         bool combine = true;
@@ -1414,6 +1416,7 @@ static bool test28_set_callback_concurrent_with_decode()
         while (!done.load(std::memory_order_acquire))
         {
             rade_text_set_rx_callback(rx, checkPairA, &a);
+            installed.store(true, std::memory_order_release);
             rade_text_enable_stats_output(rx, 0);
             rade_text_set_rx_callback(rx, checkPairB, &b);
             rade_text_enable_stats_output(rx, 1);
@@ -1424,10 +1427,25 @@ static bool test28_set_callback_concurrent_with_decode()
     });
 
     go.store(true, std::memory_order_release);
-    for (int i = 0; i < 200; i++) {
+    // Don't decode until that first callback exists. rx starts with none, so
+    // on a runner that doesn't schedule the reconfig thread quickly every
+    // decode below delivers to nobody and both counters read 0 -- the failure
+    // this test showed on a contended macOS runner.
+    while (!installed.load(std::memory_order_acquire)) std::this_thread::yield();
+    auto decodeOnce = [&]() {
         rade_text_rx_reset(rx);
         for (float sym : rxSyms) rade_text_rx_symbol(rx, sym);
-    }
+    };
+    for (int i = 0; i < 200; i++) decodeOnce();
+    // Waiting for the first callback doesn't make both of them fire: if the
+    // reconfig thread is descheduled with only one installed, every decode
+    // above goes to that one. Keep decoding (still racing the reconfig thread)
+    // until each has had a delivery, so a slow scheduler can't fail the test;
+    // a real pairing bug still shows up as a mismatch.
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while ((a.hits.load() == 0 || b.hits.load() == 0) &&
+           std::chrono::steady_clock::now() < deadline)
+        decodeOnce();
     done.store(true, std::memory_order_release);
     reconfig.join();
     ulog_set_level(LOG_TRACE);
