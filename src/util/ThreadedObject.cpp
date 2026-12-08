@@ -70,7 +70,14 @@ ThreadedObject::~ThreadedObject()
 
 void ThreadedObject::enqueue_(std::function<void()> fn, int timeoutMilliseconds)
 {
-    if (suppressEnqueue_.load(std::memory_order_relaxed)) return;
+    if (suppressEnqueue_.load(std::memory_order_relaxed))
+    {
+        // The caller is left holding a future that will never resolve, so say
+        // why rather than dropping the task without a trace.
+        log_warn("ThreadedObject %s: dropping a task queued while its queue is "
+                 "being waited on or destroyed", name_.c_str());
+        return;
+    }
 
     if (parent_ != nullptr)
     {

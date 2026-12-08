@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cassert>
 
+#include "logging/ulog.h"
 #include "ThreadedObject.h"
 
 using namespace std::chrono_literals;
@@ -66,7 +67,14 @@ ThreadedObject::~ThreadedObject()
 
 void ThreadedObject::enqueue_(std::function<void()> fn, int) // NOLINT
 {
-    if (suppressEnqueue_.load(std::memory_order_relaxed)) return;
+    if (suppressEnqueue_.load(std::memory_order_relaxed))
+    {
+        // The caller is left holding a future that will never resolve, so say
+        // why rather than dropping the task without a trace.
+        log_warn("ThreadedObject %s: dropping a task queued while its queue is "
+                 "being waited on or destroyed", name_.c_str());
+        return;
+    }
 
     // Nothing to run (calling it would throw), as the other implementation
     // skips.
