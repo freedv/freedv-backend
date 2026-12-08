@@ -280,49 +280,83 @@ int main()
         success &= ok;
     }
 
-    // --- Test 5b: phi overflow diagnostic ---
+    // --- Test 5b: a flipped bit is corrected however confident the rest are ---
     //
-    // Expose the known numerical bug: when noise_var is very small the LLRs
-    // exceed ~16, causing phi(x) = log((exp(x)+1)/(exp(x)-1)) to collapse to 0
-    // in single-precision float (catastrophic cancellation).  The BP algorithm
-    // then sends zero messages and falls back to pure hard-decision decoding.
-    //
-    // With a single-bit error a hard-decision decoder cannot converge (parity
-    // check fails), so the result is converged=false.  This test verifies that
-    // the failure IS happening so that we can track the bug, not that the code
-    // is correct.
-    //
-    // NOTE: This is a DIAGNOSTIC test — it does NOT contribute to 'success'.
-    // Once the phi function is fixed this test will need to be updated or removed.
-    printf("=== Test 5b: phi overflow diagnostic (DIAGNOSTIC, not in success) ===\n");
+    // At small noise_var the channel LLRs get large: |LLR| = 2/noise_var for
+    // unit symbols, up to the decoder's clamp of 10000. phi(x) = log((e^x+1)/
+    // (e^x-1)) used to overflow there (e^x is inf above x ~ 709, giving
+    // inf/inf = NaN), so belief propagation ran on NaNs that only an
+    // incidental std::max() turned back into the right answer. Each level
+    // here must converge to the transmitted message every time, with one
+    // symbol flipped.
+    printf("=== Test 5b: single flipped bit corrected at high confidence ===\n");
     {
-        std::mt19937 rng5b(999);
-        int failures = 0;
-        const int TRIALS = 10;
+        bool ok = true;
+        const float noiseVars[] = {0.01f, 1e-3f, 1e-4f, 1e-6f};  // |LLR| 200 .. 10000 (clamped)
+        const int TRIALS = 20;
+        for (float nv : noiseVars) {
+            std::mt19937 rng5b(999);
+            int correct = 0;
+            for (int trial = 0; trial < TRIALS; trial++) {
+                std::array<uint8_t,56> msg{};
+                for (int j = 0; j < 56; j++) msg[j] = rng5b() & 1;
+                auto cw = ldpc_encode(msg);
 
-        for (int trial = 0; trial < TRIALS; trial++) {
-            std::array<uint8_t,56> msg{};
-            for (int j = 0; j < 56; j++) msg[j] = rng5b() & 1;
-            auto cw = ldpc_encode(msg);
+                float syms[112];
+                bits_to_bpsk(cw, syms);
+                syms[trial % 112] = -syms[trial % 112];  // 1-bit error
 
-            float syms[112];
-            bits_to_bpsk(cw, syms);
-            syms[0] = -syms[0];  // 1-bit error
+                float amplitudes[112];
+                for (int k = 0; k < 112; k++) amplitudes[k] = 1.0f;
 
-            float amplitudes[112];
-            for (int k = 0; k < 112; k++) amplitudes[k] = 1.0f;
-
-            // noise_var=0.01 → |LLR| ≈ 100, well above phi's numeric range.
-            // BP messages will be 0; decoder cannot correct the 1-bit error.
-            auto res = ldpc_decode(syms, amplitudes, 0.01f);
-
-            if (!res.converged) failures++;
+                auto res = ldpc_decode(syms, amplitudes, nv);
+                bool same = res.converged;
+                for (int j = 0; j < 56 && same; j++) same = res.message[j] == msg[j];
+                correct += same;
+            }
+            bool levelOk = correct == TRIALS;
+            printf("  noise_var=%g: %d/%d corrected  %s\n", nv, correct, TRIALS, levelOk ? "PASS" : "FAIL");
+            ok &= levelOk;
         }
-        printf("phi overflow: %d/%d trials failed to converge (expected ~%d if bug present)\n",
-               failures, TRIALS, TRIALS);
-        printf("NOTE: if this count is ~%d the phi function has a precision bug at high SNR.\n\n",
-               TRIALS);
-        // Not added to 'success' — this is diagnostic only.
+        printf("High-confidence single-bit correction: %s\n\n", ok ? "PASS" : "FAIL");
+        success &= ok;
+    }
+
+    // --- Test 5c: a window with no information doesn't decode ---
+    //
+    // All-zero amplitudes used to give mean_amp = 0, 0/0 = NaN LLRs, and a
+    // "converged" all-zero codeword -- whose all-zero payload passes the
+    // text layer's CRC. Likewise a NaN noise variance or NaN symbols.
+    printf("=== Test 5c: no-information windows don't converge ===\n");
+    {
+        bool ok = true;
+        float zeros[112] = {};
+        float ones[112];
+        for (int k = 0; k < 112; k++) ones[k] = 1.0f;
+        float nans[112];
+        for (int k = 0; k < 112; k++) nans[k] = std::nanf("");
+
+        struct Case { const char* name; const float* syms; const float* amps; float nv; };
+        const Case cases[] = {
+            {"all-zero symbols and amplitudes", zeros, zeros, 0.5f},
+            {"all-zero amplitudes",             ones,  zeros, 0.5f},
+            {"all-zero symbols",                zeros, ones,  0.5f},
+            {"NaN noise variance",              ones,  ones,  std::nanf("")},
+            {"NaN symbols",                     nans,  ones,  0.5f},
+        };
+        for (const auto& c : cases) {
+            auto res = ldpc_decode(c.syms, c.amps, c.nv);
+            float llr[112];
+            ldpc_linear_log_map(c.syms, c.amps, c.nv, llr);
+            bool finite = true;
+            for (int k = 0; k < 112; k++) finite &= std::isfinite(llr[k]);
+            bool caseOk = !res.converged && finite;
+            printf("  %-32s converged=%s  LLRs finite=%s  %s\n", c.name,
+                   res.converged ? "YES" : "NO", finite ? "yes" : "no", caseOk ? "PASS" : "FAIL");
+            ok &= caseOk;
+        }
+        printf("No-information windows: %s\n\n", ok ? "PASS" : "FAIL");
+        success &= ok;
     }
 
     // --- Test 6: max_iter is respected ---
