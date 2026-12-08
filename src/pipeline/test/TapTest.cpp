@@ -52,7 +52,10 @@ public:
     virtual int getOutputSampleRate() const FREEDV_NONBLOCKING { return SAMPLE_RATE; }
     virtual short* execute(short* inputSamples, int numInputSamples, int* numOutputSamples) FREEDV_NONBLOCKING
     {
-        FREEDV_BEGIN_VERIFIED_SAFE
+        // Test instrumentation, deliberately not real-time safe: it sleeps to
+        // simulate a slow step, and records under a mutex so the test thread
+        // can wait for samples. Exempt it from rtsan rather than flag TapStep.
+        FREEDV_BEGIN_REALTIME_UNSAFE
         if (delayPerCall_ > 0ms)
         {
             std::this_thread::sleep_for(delayPerCall_);
@@ -63,7 +66,7 @@ public:
             callSizes_.push_back(numInputSamples);
         }
         cv_.notify_all();
-        FREEDV_END_VERIFIED_SAFE
+        FREEDV_END_REALTIME_UNSAFE
 
         *numOutputSamples = numInputSamples;
         return inputSamples;
