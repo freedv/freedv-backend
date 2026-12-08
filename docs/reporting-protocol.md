@@ -38,8 +38,8 @@ vendors this repo as its `backend` submodule).
 ## 1. On-air callsign encoding (RADE reliable text)
 
 Implemented in `src/pipeline/rade_text.cpp`. This is the mechanism RADE uses to send a
-station's callsign (or other short text) alongside voice, robustly enough to survive HF
-channel conditions, without needing a separate "end of over" gap.
+station's callsign alongside voice, robustly enough to survive HF channel conditions, 
+without needing a separate "end of over" gap.
 
 This section describes **RADEV2**'s scheme, which streams the text in RADE V2's data
 symbols for the whole over. RADEV1 sent the callsign differently — once per over, in the
