@@ -52,7 +52,9 @@ protected:
     // still queue (and wait for) its own teardown after a derived destructor
     // has waited. A destructor that has to keep other threads from queueing
     // work after its wait must stop them at the source (see
-    // TcpConnectionHandler::stopReconnecting_()).
+    // TcpConnectionHandler::stopReconnecting_()). A refused task is dropped
+    // with a warning, since the caller is left holding a future that never
+    // resolves.
     void waitForAllTasksComplete_();
 private:
     ThreadedObject* parent_;
