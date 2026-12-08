@@ -8,8 +8,12 @@
 #include "freedv_sanitizers.h"
 
 #if defined(__aarch64__)
-// Not every compiler has intrinsics for this instruction.
-#define PAUSE_CPU __asm__("wfe")
+// Not wfe: unlock() is a plain store that signals no event, so a waiter parked
+// in wfe wakes at the kernel's event latency rather than at the release. On a
+// Cortex-A72 (CM4) that measured a median hand-off of 52 us idle and 262 us
+// with four busy loops on the same core, against 0.12 us / 1.7 us for the x86
+// pause below. The yield hint polls cheaply: 0.35 us idle, 6.8 us loaded.
+#define PAUSE_CPU __asm__("yield")
 #elif defined(__x86_64__)
 #include <emmintrin.h>
 #define PAUSE_CPU _mm_pause()
