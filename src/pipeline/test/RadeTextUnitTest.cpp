@@ -1357,12 +1357,14 @@ static bool test27_generate_concurrent_with_decode()
 // ---------------------------------------------------------------------------
 // Test 28: re-registering the RX callback while decodes are in flight
 // ---------------------------------------------------------------------------
-// rade_text_set_rx_callback()/rade_text_enable_stats_output() are public API on
-// a live object: an application can re-route received text at any time while
-// the RX worker thread is inside rade_text_rx_symbol(). The callback and its
-// user data are two fields written one after the other, so without
-// rxCallbackLock the reader could pair a new function with the previous state;
-// -fsanitize=thread reports both fields (and enableStats) against the reader.
+// rade_text_set_rx_callback()/rade_text_enable_stats_output()/
+// rade_text_enable_rx_combining()/rade_text_enable_rx_combine_confirm() are
+// public API on a live object: an application can re-route received text or
+// retune the combining logic at any time while the RX worker thread is inside
+// rade_text_rx_symbol(). The callback and its user data are two fields written
+// one after the other, so without rxCallbackLock the reader could pair a new
+// function with the previous state; the combining flags were plain bools.
+// -fsanitize=thread reports all of these against the reader.
 struct PairState
 {
     int id;
@@ -1407,6 +1409,7 @@ static bool test28_set_callback_concurrent_with_decode()
     std::atomic<bool> done{false};
 
     std::thread reconfig([&]() {
+        bool combine = true;
         while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
         while (!done.load(std::memory_order_acquire))
         {
@@ -1414,6 +1417,9 @@ static bool test28_set_callback_concurrent_with_decode()
             rade_text_enable_stats_output(rx, 0);
             rade_text_set_rx_callback(rx, checkPairB, &b);
             rade_text_enable_stats_output(rx, 1);
+            rade_text_enable_rx_combining(rx, combine);
+            rade_text_enable_rx_combine_confirm(rx, !combine);
+            combine = !combine;
         }
     });
 

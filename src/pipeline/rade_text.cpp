@@ -329,7 +329,11 @@ typedef struct RadeTextImpl
     // rx_combine_acc[b] accumulates with period (b + 1) *
     // LDPC_TOTAL_SIZE_BITS; rx_combine_idx[b] is its next write position.
     // rx_total_syms counts symbols since the last reset, saturating.
-    bool rx_combine_enabled;
+    // rx_combine_enabled and rx_combine_confirm (below) are set by
+    // rade_text_enable_rx_combining()/rade_text_enable_rx_combine_confirm()
+    // on the application's thread and read on the RX worker, so they're
+    // atomic for the same reason enableStats is.
+    std::atomic<bool> rx_combine_enabled;
     float rx_combine_acc[RADE_TEXT_MAX_BLOCKS][RADE_TEXT_COMBINE_MAX_PERIOD];
     int rx_combine_idx[RADE_TEXT_MAX_BLOCKS];
     int rx_total_syms;
@@ -345,7 +349,7 @@ typedef struct RadeTextImpl
 
     // Confirmation of combined-only decodes (see
     // RADE_TEXT_COMBINE_CONFIRM_WINDOW), tracked per block index.
-    bool rx_combine_confirm;
+    std::atomic<bool> rx_combine_confirm;
     bool rx_confirm_pending[RADE_TEXT_MAX_BLOCKS];
     RadeTextBlockFields rx_confirm_fields[RADE_TEXT_MAX_BLOCKS];
     int rx_confirm_sym[RADE_TEXT_MAX_BLOCKS];
@@ -401,10 +405,10 @@ typedef struct RadeTextImpl
         , rx_asm_delivered(rhs.rx_asm_delivered)
         , enableStats(rhs.enableStats.load())
         , ldpc(HRA_56_56)
-        , rx_combine_enabled(rhs.rx_combine_enabled)
+        , rx_combine_enabled(rhs.rx_combine_enabled.load())
         , rx_total_syms(rhs.rx_total_syms)
         , rx_cycle_blocks(rhs.rx_cycle_blocks)
-        , rx_combine_confirm(rhs.rx_combine_confirm)
+        , rx_combine_confirm(rhs.rx_combine_confirm.load())
     {
         memcpy(rx_combine_acc, rhs.rx_combine_acc, sizeof(rx_combine_acc));
         memcpy(rx_combine_idx, rhs.rx_combine_idx, sizeof(rx_combine_idx));
@@ -441,9 +445,11 @@ typedef struct RadeTextImpl
 
 } rade_text_impl_t;
 
-// The RX worker reads enableStats on every decode attempt, so it has to be
-// plain loads and stores: never a libatomic call that could take a lock.
-static_assert(std::atomic<int>::is_always_lock_free, "rade_text's enableStats must be lock-free");
+// The RX worker reads enableStats on every decode attempt and the combining
+// flags on every symbol, so all of them have to be plain loads and stores:
+// never a libatomic call that could take a lock.
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free,
+              "rade_text's atomics must be lock-free");
 
 // Number of candidate rotations tried per rade_text_rx_symbol() call while a
 // sweep is in progress. A decode attempt that doesn't converge -- 111 of
@@ -898,8 +904,11 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
     // symbol (and thus one RX callback per cycle, as without
     // combining). Shorter periods go first since they've accumulated
     // more copies.
+    // Read once: the application can toggle it while this attempt runs, and
+    // the attempt should use one setting throughout.
+    const bool combineEnabled = obj->rx_combine_enabled.load();
     bool combinedOnly = false;
-    for (int b = 0; !decoded && obj->rx_combine_enabled && b < RADE_TEXT_MAX_BLOCKS; b++)
+    for (int b = 0; !decoded && combineEnabled && b < RADE_TEXT_MAX_BLOCKS; b++)
     {
         int period = (b + 1) * LDPC_TOTAL_SIZE_BITS;
         if (obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
@@ -917,7 +926,7 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
         combinedOnly = decoded;
     }
 
-    if (decoded && combinedOnly && obj->rx_combine_confirm)
+    if (decoded && combinedOnly && obj->rx_combine_confirm.load())
     {
         // Hold until the same block decodes again, codeword-aligned.
         int bi = fields.blockIndex;
@@ -945,10 +954,10 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
 // Slip tracking for accumulator b (see RadeTextSlipTracker), given the symbol
 // about to be added at its write position. Moves the write position when the
 // symbols have plainly slipped.
-static void rade_text_track_slip_(rade_text_impl_t *obj, int b, float sym)
+static void rade_text_track_slip_(rade_text_impl_t *obj, int b, float sym, bool combineEnabled)
 {
     const int period = (b + 1) * LDPC_TOTAL_SIZE_BITS;
-    if (!obj->rx_combine_enabled || obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
+    if (!combineEnabled || obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
     {
         return; // nothing worth keeping yet
     }
@@ -1046,9 +1055,12 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
     obj->rx_circular_buf[obj->rx_write_idx] = sym;
     obj->rx_write_idx = (obj->rx_write_idx + 1) % LDPC_TOTAL_SIZE_BITS;
 
+    // One load per symbol rather than one per accumulator, and the same
+    // setting for all of them.
+    const bool combineEnabled = obj->rx_combine_enabled.load();
     for (int b = 0; b < RADE_TEXT_MAX_BLOCKS; b++)
     {
-        rade_text_track_slip_(obj, b, sym);
+        rade_text_track_slip_(obj, b, sym, combineEnabled);
         float &acc = obj->rx_combine_acc[b][obj->rx_combine_idx[b]];
         acc = RADE_TEXT_COMBINE_DECAY * acc + sym;
         obj->rx_combine_idx[b] = (obj->rx_combine_idx[b] + 1) % ((b + 1) * LDPC_TOTAL_SIZE_BITS);
@@ -1198,7 +1210,7 @@ void rade_text_enable_rx_combine_confirm(rade_text_t ptr, int enable)
     rade_text_impl_t *obj = (rade_text_impl_t *)ptr;
     assert(obj != NULL);
 
-    obj->rx_combine_confirm = enable != 0;
+    obj->rx_combine_confirm.store(enable != 0);
 }
 
 void rade_text_enable_rx_combining(rade_text_t ptr, int enable)
@@ -1206,7 +1218,7 @@ void rade_text_enable_rx_combining(rade_text_t ptr, int enable)
     rade_text_impl_t *obj = (rade_text_impl_t *)ptr;
     assert(obj != NULL);
 
-    obj->rx_combine_enabled = enable != 0;
+    obj->rx_combine_enabled.store(enable != 0);
 }
 
 rade_text_t rade_text_create()
