@@ -65,7 +65,12 @@ extern "C"
        wait for a callback already in progress: one the RX thread started just
        before this call can still be running, with the previous function and
        state, after it returns. So don't free the previous state until RX has
-       stopped. */
+       stopped.
+
+       The callback runs on the thread feeding rade_text_rx_symbol(), which in
+       RADEReceiveStep is the real-time audio thread, under rtsan's checks in
+       sanitizer builds. It must not block, lock or allocate: copy the text
+       into a lock-free FIFO or a fixed buffer and handle it elsewhere. */
     void rade_text_set_rx_callback(rade_text_t ptr, on_text_rx_t text_rx_fn, void *state);
 
     /* Feed one soft-decision BPSK data symbol obtained from

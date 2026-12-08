@@ -439,6 +439,18 @@ bool rxResetDiscardsTextPosition()
     return result;
 }
 
+// Text deliveries recorded by a rade_text RX callback. The callback runs on
+// the real-time RX path (under rtsan in sanitizer builds), so it records into
+// fixed storage rather than allocating.
+struct Deliveries
+{
+    static constexpr int MAX_DELIVERIES = 64;
+    static constexpr int MAX_TEXT = 64;
+    char text[MAX_DELIVERIES][MAX_TEXT];
+    int count = 0;     // deliveries stored in text[]
+    int overflow = 0;  // deliveries that didn't fit
+};
+
 // And through the modem: reset() half-way through a stream must leave the
 // text decoder working, the callsign arriving again out of the second half
 // alone, and nothing that isn't the callsign arriving at all.
@@ -462,11 +474,19 @@ bool rxResetMidStreamKeepsTextDecoding()
     }
     rade_text_destroy(txText);
 
-    std::vector<std::string> got;
+    Deliveries deliveries;
     rade_text_t rxText = rade_text_create();
     rade_text_set_rx_callback(rxText, +[](rade_text_t, const char* txt, int length, void* state) {
-        reinterpret_cast<std::vector<std::string>*>(state)->push_back(std::string(txt, length));
-    }, &got);
+        Deliveries* d = reinterpret_cast<Deliveries*>(state);
+        if (d->count >= Deliveries::MAX_DELIVERIES || length >= Deliveries::MAX_TEXT)
+        {
+            d->overflow++;
+            return;
+        }
+        memcpy(d->text[d->count], txt, length);
+        d->text[d->count][length] = '\0';
+        d->count++;
+    }, &deliveries);
 
     RadeSession rxSession;
     std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
@@ -478,22 +498,23 @@ bool rxResetMidStreamKeepsTextDecoding()
     // decoded, then the step is reset before the second half arrives.
     const size_t half = modem.size() / 2;
     run(*rx, std::vector<short>(modem.begin(), modem.begin() + half));
-    const size_t beforeReset = got.size();
+    const int beforeReset = deliveries.count;
     rx->reset();
     run(*rx, std::vector<short>(modem.begin() + half, modem.end()));
     rx.reset();
     rade_text_destroy(rxText);
 
-    bool result = beforeReset > 0 && got.size() > beforeReset;
-    for (const std::string& s : got)
+    // A delivery that didn't fit can't be checked, so it fails the test.
+    bool result = beforeReset > 0 && deliveries.count > beforeReset && deliveries.overflow == 0;
+    for (int i = 0; i < deliveries.count; i++)
     {
-        result &= (s == "K6AQ");
+        result &= (strcmp(deliveries.text[i], "K6AQ") == 0);
     }
 
     if (!result)
     {
-        std::cerr << "[" << beforeReset << " deliveries before the reset, " << (got.size() - beforeReset)
-                  << " after]...";
+        std::cerr << "[" << beforeReset << " deliveries before the reset, " << (deliveries.count - beforeReset)
+                  << " after, " << deliveries.overflow << " that didn't fit]...";
     }
     return result;
 }
