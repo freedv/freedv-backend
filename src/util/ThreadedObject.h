@@ -47,7 +47,12 @@ protected:
     // @param timeoutMilliseconds Timeout to wait for lock. Note: if we can't get a lock within the timeout, the function doesn't run!
     void enqueue_(std::function<void()> fn, int timeoutMilliseconds = 0);
     
-    // Waits for all queued tasks to complete.
+    // Waits for all queued tasks to complete. New tasks are refused while it
+    // waits and accepted again once it returns, so a base class destructor can
+    // still queue (and wait for) its own teardown after a derived destructor
+    // has waited. A destructor that has to keep other threads from queueing
+    // work after its wait must stop them at the source (see
+    // TcpConnectionHandler::stopReconnecting_()).
     void waitForAllTasksComplete_();
 private:
     ThreadedObject* parent_;

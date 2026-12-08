@@ -32,8 +32,6 @@
 //
 //=========================================================================
 
-#include <cassert>
-#include <cstdlib>
 #include <cinttypes>
 #include <ctime>
 #include <iomanip>
@@ -126,20 +124,21 @@ void CsvReporter::addReceiveRecord(std::string callsign, std::string mode, uint6
 
     int snrInt = static_cast<int>(snr);
     std::time_t now = std::time(nullptr);
-    struct tm* curTime = (struct tm*)malloc(sizeof(struct tm));
-    assert(curTime != NULL);
+    // On the stack: the malloc's failure was only ever asserted, and asserts
+    // are gone in NDEBUG builds, which then wrote through the NULL it returned.
+    // Zero-initialised, so if the conversion still fails, strftime's buffers
+    // below stay terminated.
+    struct tm curTime{};
 #if defined(_WIN32)
-    gmtime_s(curTime, &now);
+    gmtime_s(&curTime, &now);
 #else
-    gmtime_r(&now, curTime);
-#endif // defined(_WIN32) 
+    gmtime_r(&now, &curTime);
+#endif // defined(_WIN32)
 
     char dateBuf[100]; // YYYY-MM-DD\0
     char timeBuf[100];  // HH:MM:SS\0
-    std::strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d", curTime);
-    std::strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", curTime);
-
-    free(curTime);
+    std::strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d", &curTime);
+    std::strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &curTime);
 
     log_info("CsvReporter: adding record for callsign %s, mode %s, frequency %" PRIu64 ", SNR %d",
              callsign.c_str(), mode.c_str(), frequency, snrInt);

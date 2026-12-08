@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -384,6 +385,76 @@ bool testTimeoutEnqueueUnderContention()
     return report(result);
 }
 
+// A base class whose destructor queues its own teardown and waits for it,
+// after the derived destructor has already waited for the queue -- the shape
+// of freedv-gui's SerialPortRigController (closes the port) under
+// SerialPortInRigController/SerialPortOutRigController.
+class TeardownBase : public ThreadedObject
+{
+public:
+    explicit TeardownBase(std::atomic<bool>& closed)
+        : ThreadedObject("TeardownBase")
+        , closed_(closed)
+    {
+    }
+
+    virtual ~TeardownBase()
+    {
+        // The caller keeps its own reference to the promise, so a dropped
+        // task doesn't break it: wait() would never return.
+        auto prom = std::make_shared<std::promise<void>>();
+        auto fut = prom->get_future();
+        enqueue_([this, prom]() {
+            closed_ = true;
+            prom->set_value();
+        });
+        if (fut.wait_for(5s) != std::future_status::ready)
+        {
+            timedOut = true;
+        }
+        waitForAllTasksComplete_();
+    }
+
+    static std::atomic<bool> timedOut;
+
+protected:
+    std::atomic<bool>& closed_;
+};
+
+std::atomic<bool> TeardownBase::timedOut{false};
+
+class TeardownDerived : public TeardownBase
+{
+public:
+    explicit TeardownDerived(std::atomic<bool>& closed)
+        : TeardownBase(closed)
+    {
+    }
+
+    virtual ~TeardownDerived()
+    {
+        auto prom = std::make_shared<std::promise<void>>();
+        auto fut = prom->get_future();
+        enqueue_([prom]() { prom->set_value(); });
+        fut.wait();
+        waitForAllTasksComplete_();
+    }
+};
+
+bool testBaseDestructorCanQueueAfterDerivedWait()
+{
+    std::cout << "Test 10 (a base destructor can still queue its teardown after a derived destructor waited): ";
+
+    std::atomic<bool> closed{false};
+    TeardownBase::timedOut = false;
+    {
+        TeardownDerived obj(closed);
+    }
+
+    bool result = CHECK(!TeardownBase::timedOut.load());
+    result &= CHECK(closed.load());
+    return report(result);
+}
 } // namespace
 
 int main(int, char**)
@@ -402,6 +473,7 @@ int main(int, char**)
     result &= testEnqueueSuppressedWhileWaiting();
     result &= testLongWaitWarnsButFinishes();
     result &= testTimeoutEnqueueUnderContention();
+    result &= testBaseDestructorCanQueueAfterDerivedWait();
 
     return result ? 0 : -1;
 }

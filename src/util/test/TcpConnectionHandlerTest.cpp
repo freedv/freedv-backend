@@ -210,6 +210,23 @@ int __wrap_SSL_set1_host(SSL* ssl, const char* host)
     }
     return __real_SSL_set1_host(ssl, host);
 }
+
+#if defined(OPENSSL_USE_VER_4_DEPRECATED_FNS)
+// OpenSSL 4 deprecates SSL_set1_host(), and under that define production sets
+// the hostname with SSL_set1_dnsname() instead (see TcpConnectionHandler.cpp),
+// so the same arm has to wrap the new name: on an OpenSSL 4 host nothing else
+// fails Test 72's setup.
+int __real_SSL_set1_dnsname(SSL* ssl, const char* dnsname);
+int __wrap_SSL_set1_dnsname(SSL* ssl, const char* dnsname)
+{
+    if (sslSet1HostFailOnce_.exchange(0))
+    {
+        fprintf(stderr, "[fault] SSL_set1_dnsname -> 0\n");
+        return 0;
+    }
+    return __real_SSL_set1_dnsname(ssl, dnsname);
+}
+#endif // defined(OPENSSL_USE_VER_4_DEPRECATED_FNS)
 #endif // defined(ENABLE_TLS_SUPPORT)
 
 } // extern "C"
@@ -251,6 +268,21 @@ public:
         auto fut = done->get_future();
         conn.enqueue_([done]() { done->set_value(); });
         fut.wait();
+    }
+
+    // What a destructor does before it waits for the queue.
+    static void stopReconnecting(TcpConnectionHandler& conn)
+    {
+        conn.stopReconnecting_();
+    }
+
+    // Starts the reconnect timer with a 1 ms interval, as a task that read
+    // enableReconnect_ just before it was cleared would start it (at the
+    // usual 5 s).
+    static void fireReconnectTimerSoon(TcpConnectionHandler& conn)
+    {
+        conn.reconnectTimer_.setTimeout(1);
+        conn.reconnectTimer_.start();
     }
 // Flips the stored socket number to INVALID_SOCKET without closing the
 // underlying descriptor (the fd stays open, the fd number stays usable).
@@ -378,7 +410,7 @@ public:
     {
         // TcpConnectionHandler's destructor would call our onDisconnect_()
         // after this subclass is gone, so disconnect while we still exist.
-        enableReconnect_.store(false, std::memory_order_relaxed);
+        stopReconnecting_();
         disconnect().wait();
         waitForAllTasksComplete_();
     }
@@ -857,6 +889,37 @@ bool testConnectWhileConnected()
     result &= CHECK(conn.waitForReceived(msg.size()));
     result &= CHECK(conn.received() == msg);
     result &= CHECK(conn.disconnectCount() == 0);
+
+    return report(result);
+}
+
+bool testStoppedReconnectTimerQueuesNothing()
+{
+    std::cout << "Test 73 (the reconnect timer queues nothing once reconnecting is stopped): ";
+
+    // A destructor stops reconnecting before it waits for the queue. A task
+    // still in the queue (or already running) can start the timer again after
+    // that; when the timer fires, the connectImpl_() it queued would then run
+    // after the wait, on an object that's being destroyed. The callback has to
+    // see that reconnecting was stopped and queue nothing.
+    LoopbackTcpServer server;
+    TestConnection conn;
+
+    bool result = CHECK(server.valid());
+    conn.connect("127.0.0.1", server.port(), true);
+    result &= CHECK(server.accept(ACCEPT_TIMEOUT_MS));
+    result &= CHECK(conn.waitForConnects(1));
+
+    TcpConnectionHandlerTest::stopReconnecting(conn);
+    TcpConnectionHandlerTest::queueDrop(conn);
+    result &= CHECK(conn.waitForDisconnects(1));
+
+    TcpConnectionHandlerTest::fireReconnectTimerSoon(conn);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    TcpConnectionHandlerTest::waitForQueue(conn);
+
+    result &= CHECK(!server.accept(500));
+    result &= CHECK(conn.connectCount() == 1);
 
     return report(result);
 }
@@ -3066,6 +3129,7 @@ int main(int, char**)
     result &= testPlainReadFromResetPeer();
     result &= testPlainBurstToSlowReceiver();
     result &= testConnectWhileConnected();
+    result &= testStoppedReconnectTimerQueuesNothing();
     result &= testDualStackPrefersIpv6();
     result &= testDualStackWaitsBrieflyForIpv6();
     result &= testSlowIpv6DnsDoesNotDelayIpv4();
