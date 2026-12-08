@@ -159,6 +159,18 @@ void* MinimalTxRxThread::Entry()
     startSem_.wait();
     clearFifos_();
 
+    // The rade_text_t may already have been receiving -- under an earlier
+    // thread, before a stop/start or a device change -- and a new RADE
+    // receiver starts out of sync, so RADEReceiveStep's own reset on losing
+    // sync never fires: without this, it would combine the new session's
+    // symbols with the old one's accumulators at an arbitrary offset. Done
+    // here, on the worker, as rade_text_rx_reset() takes no lock and has to
+    // run on the thread that feeds rade_text_rx_symbol().
+    if (rxStep_ != nullptr)
+    {
+        rxStep_->reset();
+    }
+
     while (m_run.load(std::memory_order_acquire))
     {
         //log_info("thread woken up: m_tx=%d", (int)m_tx);
