@@ -108,7 +108,9 @@ DefineUnitTest(SocketIoClientTest)
 # definitions live in those test sources: each gate is armed for exactly one
 # call by the test and every other call passes through to __real_X, so the
 # behavior is opt-in per test. SSL_CTX_set_min_proto_version() is an OpenSSL
-# macro around SSL_CTX_ctrl(), so SSL_CTX_ctrl is the symbol to wrap.
+# macro around SSL_CTX_ctrl(), so SSL_CTX_ctrl is the symbol to wrap; and
+# OpenSSL 4 renamed SSL_set1_host() to SSL_set1_dnsname(), so both names are
+# wrapped and the arm in TcpConnectionHandlerTest fires on either version.
 if(UNIX AND NOT APPLE)
     target_link_options(TcpConnectionHandlerTest PRIVATE
         -Wl,--wrap=connect
@@ -119,7 +121,8 @@ if(UNIX AND NOT APPLE)
         -Wl,--wrap=SSL_CTX_set_default_verify_paths
         -Wl,--wrap=SSL_CTX_ctrl
         -Wl,--wrap=SSL_set_fd
-        -Wl,--wrap=SSL_set1_host)
+        -Wl,--wrap=SSL_set1_host
+        -Wl,--wrap=SSL_set1_dnsname)
     target_link_options(SemaphoreTest PRIVATE
         -Wl,--wrap=sem_init
         -Wl,--wrap=sem_post
