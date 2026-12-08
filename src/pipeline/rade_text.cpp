@@ -61,7 +61,7 @@ static constexpr int LDPC_PAYLOAD_BITS = RadeTextLDPC::DATA_BITS; // 56
 // 56-bit LDPC payload layout
 //
 // [ CRC-8 (8 bits) | last_block (1 bit) | block_index (2 bits) | packed
-//   characters (42 bits) | reserved (3 bits) ]
+//   characters (42 bits) | generation (3 bits) ]
 //
 // A message longer than one block's RADE_TEXT_CHARS_PER_BLOCK characters
 // (e.g. a compound callsign like VE3/KG6AOV/MM) is split across up to
@@ -73,6 +73,14 @@ static constexpr int LDPC_PAYLOAD_BITS = RadeTextLDPC::DATA_BITS; // 56
 // let the receiver reassemble blocks that may arrive out of order (it can
 // join mid-cycle), and CRC covers the framing bits as well as the
 // characters so a corrupted block_index can't silently misfile content.
+//
+// generation changes (mod 8) every time the transmitter's message does, and
+// every block of one message carries the same value. Reassembly only joins
+// blocks of the same generation: receive combining can decode one block of
+// the old message from an accumulator that still holds it while another
+// block already decodes as the new one, and without the tag the two would be
+// delivered as one callsign (old block 0 + new block 1 of two equally long
+// callsigns). The CRC covers it too.
 //
 // Characters are packed as a single base-38 integer (acc = acc*38 + c)
 // rather than 6 fixed bits/char: log2(38) =~ 5.25 bits/char, so 8 characters
@@ -93,14 +101,17 @@ static constexpr int RADE_TEXT_PACKED_CHAR_BITS = 42;
 static constexpr int RADE_TEXT_CRC_BITS = 8;
 static constexpr int RADE_TEXT_LAST_BLOCK_BITS = 1;
 static constexpr int RADE_TEXT_BLOCK_INDEX_BITS = 2;
+static constexpr int RADE_TEXT_GENERATION_BITS = 3;
 
 static constexpr int RADE_TEXT_CRC_BIT_OFFSET = 0;
 static constexpr int RADE_TEXT_LAST_BLOCK_BIT_OFFSET = RADE_TEXT_CRC_BIT_OFFSET + RADE_TEXT_CRC_BITS;
 static constexpr int RADE_TEXT_BLOCK_INDEX_BIT_OFFSET = RADE_TEXT_LAST_BLOCK_BIT_OFFSET + RADE_TEXT_LAST_BLOCK_BITS;
 static constexpr int RADE_TEXT_CHARS_BIT_OFFSET = RADE_TEXT_BLOCK_INDEX_BIT_OFFSET + RADE_TEXT_BLOCK_INDEX_BITS;
 
-static_assert(RADE_TEXT_CHARS_BIT_OFFSET + RADE_TEXT_PACKED_CHAR_BITS <= LDPC_PAYLOAD_BITS,
-              "block framing + packed characters must fit within the LDPC payload");
+static constexpr int RADE_TEXT_GENERATION_BIT_OFFSET = RADE_TEXT_CHARS_BIT_OFFSET + RADE_TEXT_PACKED_CHAR_BITS;
+
+static_assert(RADE_TEXT_GENERATION_BIT_OFFSET + RADE_TEXT_GENERATION_BITS == LDPC_PAYLOAD_BITS,
+              "block framing + packed characters + generation must fill the LDPC payload");
 
 // 2-bit block_index supports up to 4 blocks "for free" (a 1- or 2-block
 // message costs the same 2 bits as a 4-block one), so there's no reason to
@@ -240,6 +251,7 @@ struct RadeTextBlockFields
 {
     uint8_t blockIndex;
     bool lastBlock;
+    uint8_t generation;
     uint8_t chars[RADE_TEXT_CHARS_PER_BLOCK];
 };
 
@@ -285,6 +297,11 @@ typedef struct RadeTextImpl
     int tx_block_index;
     int tx_symbol_index;
 
+    // Generation the next message will be sent with (see the payload layout
+    // above), so an instance's first message is generation 0. Only
+    // rade_text_generate_tx_string() reads or writes it.
+    uint8_t tx_generation = 0;
+
     // RX streaming state: circular buffer holding the most recent
     // LDPC_TOTAL_SIZE_BITS soft-decision symbols in arrival order. Since the
     // transmitter repeats its block sequence back-to-back with no framing
@@ -319,6 +336,7 @@ typedef struct RadeTextImpl
     bool rx_asm_received[RADE_TEXT_MAX_BLOCKS];
     int rx_asm_total_blocks; // -1 until a last_block-flagged block is seen
     bool rx_asm_delivered;   // whether this cycle's message has already fired the callback
+    int rx_asm_generation = -1; // block 0's generation; -1 until block 0 is seen
 
     std::atomic<int> enableStats;  // lock-free: see the static_assert below
 
@@ -423,6 +441,7 @@ typedef struct RadeTextImpl
         memcpy(inbound_pending_amps, rhs.inbound_pending_amps, sizeof(float) * LDPC_TOTAL_SIZE_BITS);
         memcpy(rx_asm_chars, rhs.rx_asm_chars, sizeof(rx_asm_chars));
         memcpy(rx_asm_received, rhs.rx_asm_received, sizeof(rx_asm_received));
+        rx_asm_generation = rhs.rx_asm_generation;
 
         // The TX state is copied over again under rhs's txLock: rhs may be
         // streaming on its TX thread while this copy is made.
@@ -433,6 +452,7 @@ typedef struct RadeTextImpl
         tx_block_index = rhs.tx_block_index;
         tx_symbol_index = rhs.tx_symbol_index;
         rhsTxLock.unlock();
+        tx_generation = rhs.tx_generation;
 
         // (Under the lock, like every other access to the pair.)
         rxCallbackLock.lock();
@@ -593,10 +613,10 @@ static uint64_t get_bits_lsb_first_(const uint8_t *bitArray, int startBit, int n
 // first zero byte" terminator convention -- block_index 0 combined with
 // last_block false is a legitimate all-zero framing byte, so an early exit
 // on zero would wrongly skip the character bytes that follow it.
-static uint8_t calculateBlockCRC_(const uint8_t chars[RADE_TEXT_CHARS_PER_BLOCK], uint8_t blockIndex, bool lastBlock)
+static uint8_t calculateBlockCRC_(const uint8_t chars[RADE_TEXT_CHARS_PER_BLOCK], uint8_t blockIndex, bool lastBlock, uint8_t generation)
 {
     uint8_t buf[1 + RADE_TEXT_CHARS_PER_BLOCK];
-    buf[0] = (uint8_t)(blockIndex | (lastBlock ? 0x4 : 0));
+    buf[0] = (uint8_t)(blockIndex | (lastBlock ? 0x4 : 0) | (generation << 3));
     memcpy(&buf[1], chars, RADE_TEXT_CHARS_PER_BLOCK);
 
     uint8_t generator = 0x1D;
@@ -800,11 +820,12 @@ static bool rade_text_try_decode_block_(rade_text_impl_t *obj, float *window, Ra
     bool lastBlock = message[RADE_TEXT_LAST_BLOCK_BIT_OFFSET] != 0;
     uint8_t blockIndex = (uint8_t)get_bits_lsb_first_(message.data(), RADE_TEXT_BLOCK_INDEX_BIT_OFFSET, RADE_TEXT_BLOCK_INDEX_BITS);
     uint64_t packedChars = get_bits_lsb_first_(message.data(), RADE_TEXT_CHARS_BIT_OFFSET, RADE_TEXT_PACKED_CHAR_BITS);
+    uint8_t generation = (uint8_t)get_bits_lsb_first_(message.data(), RADE_TEXT_GENERATION_BIT_OFFSET, RADE_TEXT_GENERATION_BITS);
 
     uint8_t chars[RADE_TEXT_CHARS_PER_BLOCK];
     unpack_chars_base38_(packedChars, chars);
 
-    uint8_t calcCrc = calculateBlockCRC_(chars, blockIndex, lastBlock);
+    uint8_t calcCrc = calculateBlockCRC_(chars, blockIndex, lastBlock, generation);
     if (crc != calcCrc)
     {
         return false;
@@ -812,6 +833,7 @@ static bool rade_text_try_decode_block_(rade_text_impl_t *obj, float *window, Ra
 
     outFields->blockIndex = blockIndex;
     outFields->lastBlock = lastBlock;
+    outFields->generation = generation;
     memcpy(outFields->chars, chars, RADE_TEXT_CHARS_PER_BLOCK);
     return true;
 }
@@ -835,6 +857,15 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
         memset(obj->rx_asm_received, 0, sizeof(obj->rx_asm_received));
         obj->rx_asm_total_blocks = -1;
         obj->rx_asm_delivered = false;
+        obj->rx_asm_generation = fields.generation;
+    }
+    else if (fields.generation != obj->rx_asm_generation)
+    {
+        // A block of a different message than the block 0 this cycle
+        // started with (typically one side of a callsign change still held
+        // by a combining accumulator): joining them would deliver a
+        // callsign nobody sent. The next block 0 starts over.
+        return;
     }
 
     memcpy(obj->rx_asm_chars[fields.blockIndex], fields.chars, RADE_TEXT_CHARS_PER_BLOCK);
@@ -936,6 +967,7 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
             elapsed > 0 && elapsed <= RADE_TEXT_COMBINE_CONFIRM_WINDOW &&
             (elapsed % LDPC_TOTAL_SIZE_BITS) == 0 &&
             obj->rx_confirm_fields[bi].lastBlock == fields.lastBlock &&
+            obj->rx_confirm_fields[bi].generation == fields.generation &&
             memcmp(obj->rx_confirm_fields[bi].chars, fields.chars, RADE_TEXT_CHARS_PER_BLOCK) == 0;
 
         obj->rx_confirm_pending[bi] = !confirmed;
@@ -1203,6 +1235,7 @@ void rade_text_rx_reset(rade_text_t ptr)
     memset(obj->rx_asm_received, 0, sizeof(obj->rx_asm_received));
     obj->rx_asm_total_blocks = -1;
     obj->rx_asm_delivered = false;
+    obj->rx_asm_generation = -1;
 }
 
 void rade_text_enable_rx_combine_confirm(rade_text_t ptr, int enable)
@@ -1252,6 +1285,11 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
     char txText[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
     memset(txText, 0, sizeof(txText));
 
+    // Each message gets the next generation, so receivers won't join its
+    // blocks with any they still hold of the previous one.
+    const uint8_t generation = impl->tx_generation;
+    impl->tx_generation = (uint8_t)((generation + 1) & ((1 << RADE_TEXT_GENERATION_BITS) - 1));
+
     for (int block = 0; block < numBlocks; block++)
     {
         uint8_t blockChars[RADE_TEXT_CHARS_PER_BLOCK] = {0};
@@ -1265,14 +1303,15 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
         }
 
         bool lastBlock = (block == numBlocks - 1);
-        uint8_t crc = calculateBlockCRC_(blockChars, (uint8_t)block, lastBlock);
+        uint8_t crc = calculateBlockCRC_(blockChars, (uint8_t)block, lastBlock, generation);
 
         // Encode block of text using LDPC(112,56).
-        std::array<uint8_t, LDPC_PAYLOAD_BITS> ibits{}; // zero-initialize; bits not explicitly set below (the 3 reserved bits) must be 0
+        std::array<uint8_t, LDPC_PAYLOAD_BITS> ibits{};
         set_bits_lsb_first_(ibits.data(), RADE_TEXT_CRC_BIT_OFFSET, RADE_TEXT_CRC_BITS, crc);
         ibits[RADE_TEXT_LAST_BLOCK_BIT_OFFSET] = lastBlock ? 1 : 0;
         set_bits_lsb_first_(ibits.data(), RADE_TEXT_BLOCK_INDEX_BIT_OFFSET, RADE_TEXT_BLOCK_INDEX_BITS, (uint64_t)block);
         set_bits_lsb_first_(ibits.data(), RADE_TEXT_CHARS_BIT_OFFSET, RADE_TEXT_PACKED_CHAR_BITS, pack_chars_base38_(blockChars));
+        set_bits_lsb_first_(ibits.data(), RADE_TEXT_GENERATION_BIT_OFFSET, RADE_TEXT_GENERATION_BITS, generation);
 
         // encode() is systematic ([s|p] with s == input), so the
         // returned codeword already has ibits verbatim in its first half.

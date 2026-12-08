@@ -106,7 +106,7 @@ computed) is laid out as (the `RADE_TEXT_*_BIT_OFFSET` constants near the top of
 | `last_block` | 1 | 8 | 1 if this is the final block of the message |
 | `block_index` | 2 | 9 | 0–3, cycles through up to `RADE_TEXT_MAX_BLOCKS = 4` blocks |
 | packed characters | 42 | 11 | base-38 packing of 8 OTA characters, see §1.3 |
-| reserved | 3 | 53 | always 0 |
+| `generation` | 3 | 53 | 0 for a transmitter's first message, then +1 (mod 8) each time its message changes; the same in every block of one message |
 
 All multi-bit fields are packed **LSB-first** (`set_bits_lsb_first_()` /
 `get_bits_lsb_first_()`): bit 0 of the field's value goes into
@@ -116,6 +116,11 @@ A message longer than 8 characters (e.g. a compound callsign) is split across up
 blocks of 8 characters each, giving a hard cap of `RADE_TEXT_MAX_LENGTH = 32` characters
 per message. The 2-bit `block_index` "for free" supports 4 blocks even though a 1- or
 2-block message costs the same 2 bits as a 4-block one.
+
+`generation` lets a receiver tell blocks of two different messages apart (§1.9): receive
+combining can still decode one block of the old message after another block has already
+decoded as the new one, and two equally long callsigns would otherwise reassemble into a
+callsign nobody sent.
 
 ### 1.5 LDPC(112,56) encode/decode
 
@@ -145,7 +150,7 @@ lower-bidiagonal:
 `calculateBlockCRC_()` computes an 8-bit CRC over 9 bytes:
 
 ```
-buf[0]   = block_index | (last_block ? 0x4 : 0)
+buf[0]   = block_index | (last_block ? 0x4 : 0) | (generation << 3)
 buf[1:9] = the 8 OTA-alphabet character bytes (0-37 each)
 ```
 
@@ -160,7 +165,7 @@ for each byte b in buf:
         crc = (crc & 0x80) ? (crc << 1) ^ 0x1D : (crc << 1)
 ```
 
-The CRC covers the framing bits (`block_index`/`last_block`) as well as the characters,
+The CRC covers the framing bits (`block_index`/`last_block`/`generation`) as well as the characters,
 so a bit error that flips the framing is caught rather than silently misfiling the block
 during reassembly. Note this fixed 9-byte buffer has **no** "stop at the first zero
 byte" convention — `block_index == 0` with `last_block == false` is a legitimate
@@ -231,7 +236,9 @@ rotation of it is a codeword.
 * A successfully decoded, CRC-valid block is folded into per-message reassembly state
   (`rade_text_ingest_block_()`): `block_index == 0` always
   (re)starts a fresh reassembly (the only available signal that a new pass through the
-  transmitter's block cycle has begun, since a receiver may join mid-cycle). Once every
+  transmitter's block cycle has begun, since a receiver may join mid-cycle). Any other
+  block is only added if its `generation` matches that block 0's, and is dropped
+  otherwise; the next block 0 starts over. Once every
   block up to the one flagged `last_block` has been seen, the full string is
   reconstructed and delivered exactly once per cycle via the callback registered with
   `rade_text_set_rx_callback()`.
@@ -265,8 +272,8 @@ the steady-state gain equals about 5.7 equally weighted copies.
   false accept, so combining raises the false-decode rate on pure noise from about 0.5 to
   about 0.8 per hour in simulation.
 * Optionally (off by default; `rade_text_enable_rx_combine_confirm()`), a block that only
-  an accumulator decoded is held until the same block — same index, `last_block` flag and
-  characters — decodes again a whole number of codewords later, within
+  an accumulator decoded is held until the same block — same index, `last_block` flag,
+  `generation` and characters — decodes again a whole number of codewords later, within
   `RADE_TEXT_COMBINE_CONFIRM_WINDOW` (2 × 448) symbols. That restores the no-combining
   false-decode rate at the cost of up to ~1 dB and one more codeword of latency near
   threshold.

@@ -1052,15 +1052,16 @@ static bool test19_rx_reset()
 // of rade_text, from the documented layout, so tests can pin the format and
 // send blocks the encoder never would (e.g. a wrong CRC).
 // Payload (56 bits, LSB first per field): [CRC-8 | last_block | block_index
-// (2) | 8 characters packed base 38 (42) | reserved (3)] -> LDPC(112,56) ->
+// (2) | 8 characters packed base 38 (42) | generation (3)] -> LDPC(112,56) ->
 // bit interleave (b = 37 over 112 bits) -> BPSK (0 -> +1, 1 -> -1).
-// The CRC (poly 0x1D) covers the framing byte (block_index | last_block<<2)
-// followed by the 8 character codes.
+// The CRC (poly 0x1D) covers the framing byte (block_index | last_block<<2 |
+// generation<<3) followed by the 8 character codes. A transmitter's first
+// message is generation 0, and each new one adds 1 (mod 8).
 // ---------------------------------------------------------------------------
-static uint8_t referenceBlockCrc(const uint8_t chars[8], int blockIndex, bool lastBlock)
+static uint8_t referenceBlockCrc(const uint8_t chars[8], int blockIndex, bool lastBlock, int generation)
 {
     uint8_t buf[9];
-    buf[0] = (uint8_t)(blockIndex | (lastBlock ? 0x4 : 0));
+    buf[0] = (uint8_t)(blockIndex | (lastBlock ? 0x4 : 0) | (generation << 3));
     memcpy(&buf[1], chars, 8);
     uint8_t crc = 0;
     for (uint8_t byte : buf) {
@@ -1071,7 +1072,7 @@ static uint8_t referenceBlockCrc(const uint8_t chars[8], int blockIndex, bool la
     return crc;
 }
 
-static std::vector<float> referenceBlock(const uint8_t chars[8], int blockIndex, bool lastBlock, uint8_t crc)
+static std::vector<float> referenceBlock(const uint8_t chars[8], int blockIndex, bool lastBlock, int generation, uint8_t crc)
 {
     uint64_t packed = 0;
     for (int i = 0; i < 8; i++)
@@ -1082,6 +1083,7 @@ static std::vector<float> referenceBlock(const uint8_t chars[8], int blockIndex,
     info[8] = lastBlock ? 1 : 0;
     for (int i = 0; i < 2; i++) info[9 + i] = (blockIndex >> i) & 1;
     for (int i = 0; i < 42; i++) info[11 + i] = (packed >> i) & 1;
+    for (int i = 0; i < 3; i++) info[53 + i] = (generation >> i) & 1;
     auto codeword = ldpc_encode(info);
 
     std::vector<float> syms(CODEWORD_SYMS);
@@ -1120,7 +1122,7 @@ static bool test20_on_air_format()
     printf("=== Test 20: on-air format matches the reference encoder ===\n");
 
     const uint8_t chars[8] = {otaCode('K'), otaCode('6'), otaCode('A'), otaCode('Q')};
-    auto expected = referenceBlock(chars, 0, true, referenceBlockCrc(chars, 0, true));
+    auto expected = referenceBlock(chars, 0, true, 0, referenceBlockCrc(chars, 0, true, 0));
 
     rade_text_t tx = rade_text_create();
     rade_text_enable_stats_output(tx, 0);
@@ -1146,10 +1148,10 @@ static bool test21_valid_codeword_bad_crc_rejected()
     printf("=== Test 21: valid codeword with a wrong CRC is rejected ===\n");
 
     const uint8_t chars[8] = {otaCode('K'), otaCode('6'), otaCode('A'), otaCode('Q')};
-    uint8_t crc = referenceBlockCrc(chars, 0, true);
+    uint8_t crc = referenceBlockCrc(chars, 0, true, 0);
     bool ok = true;
     for (int bit = 0; bit < 8; bit++) {
-        auto syms = referenceBlock(chars, 0, true, crc ^ (1 << bit));
+        auto syms = referenceBlock(chars, 0, true, 0, crc ^ (1 << bit));
         RxState state = receiveRepeated(syms, 4 * CODEWORD_SYMS);
         if (state.callCount != 0) {
             printf("  FAIL: CRC bit %d flipped, got '%s'\n", bit, state.received.c_str());
@@ -1815,6 +1817,112 @@ static bool test32_combining_follows_message_change()
     return passed;
 }
 
+// ---------------------------------------------------------------------------
+// Test 33: blocks of two different messages are never joined.
+//
+// Combining can decode one block of the old message from an accumulator that
+// still holds it while another block already decodes as the new one. For two
+// callsigns with the same number of blocks, reassembly used to join them --
+// VE3/KG6AOV -> W1/ABCDEFXY delivered "VE3/KG6AFXY" (old block 0 + new block
+// 1) in about 1 in 5 deliveries at sigma 1.2. Each message now carries a
+// generation, and reassembly only joins blocks of the same one.
+//
+// a) Deterministic: block 0 of one generation followed by block 1 of the
+//    next, repeated, delivers nothing; with both blocks of one generation the
+//    same characters do deliver (so the first half isn't passing vacuously).
+// b) The callsign change above, under the same portable noise as test 32:
+//    no delivery is one callsign's block 0 joined to the other's block 1.
+//    (A CRC false accept of noise is a different failure, with its own
+//    tests and tolerances, so it isn't counted here.)
+// ---------------------------------------------------------------------------
+static bool test33_blocks_of_different_messages_not_joined()
+{
+    printf("=== Test 33: blocks of different messages are not joined ===\n");
+
+    bool ok = true;
+
+    // a)
+    uint8_t first[8], second[8] = {};
+    const char* firstText = "VE3/KG6A";
+    const char* secondText = "FXY";
+    for (int i = 0; i < 8; i++) first[i] = otaCode(firstText[i]);
+    for (int i = 0; i < 3; i++) second[i] = otaCode(secondText[i]);
+
+    auto joined = [&](int gen0, int gen1) {
+        auto b0 = referenceBlock(first, 0, false, gen0, referenceBlockCrc(first, 0, false, gen0));
+        auto b1 = referenceBlock(second, 1, true, gen1, referenceBlockCrc(second, 1, true, gen1));
+        std::vector<float> cycle(b0);
+        cycle.insert(cycle.end(), b1.begin(), b1.end());
+        return receiveRepeated(cycle, 6 * (int)cycle.size());
+    };
+    RxState same = joined(2, 2);
+    RxState mixed = joined(1, 2);
+    bool sameOk = same.callCount >= 1 && same.received == "VE3/KG6AFXY";
+    bool mixedOk = mixed.callCount == 0;
+    printf("  same generation: %d deliveries ('%s')  %s\n", same.callCount, same.received.c_str(),
+           sameOk ? "PASS" : "FAIL");
+    printf("  block 0 and block 1 of different generations: %d deliveries  %s\n", mixed.callCount,
+           mixedOk ? "PASS" : "FAIL");
+    ok &= sameOk && mixedOk;
+
+    // b)
+    const float sigma = 1.2f;
+    const int SEEDS = 20;
+    const int PRE_CYCLES = 6;
+    const int POST_CYCLES = 8;
+    const char* before = "VE3/KG6AOV";
+    const char* after = "W1/ABCDEFXY";
+    const int lenBefore = CODEWORD_SYMS * expectedBlocks(before);
+    const int lenAfter = CODEWORD_SYMS * expectedBlocks(after);
+
+    rade_text_t tx = rade_text_create();
+    rade_text_enable_stats_output(tx, 0);
+    rade_text_generate_tx_string(tx, before, (int)strlen(before));
+    auto cleanBefore = pullSymbols(tx, lenBefore);
+    rade_text_generate_tx_string(tx, after, (int)strlen(after));
+    auto cleanAfter = pullSymbols(tx, lenAfter);
+    rade_text_destroy(tx);
+
+    // The two joins of these callsigns' blocks (8 characters per block).
+    const std::string mixA = std::string(before, 8) + std::string(after + 8);
+    const std::string mixB = std::string(after, 8) + std::string(before + 8);
+
+    int deliveries = 0, wrong = 0;
+    for (int seed = 1; seed <= SEEDS; seed++) {
+        std::vector<float> syms;
+        int pos = (seed * 37) % lenBefore;
+        for (int i = 0; i < PRE_CYCLES * lenBefore; i++) syms.push_back(cleanBefore[pos++ % lenBefore]);
+        pos = (seed * 53) % lenAfter;
+        for (int i = 0; i < POST_CYCLES * lenAfter; i++) syms.push_back(cleanAfter[pos++ % lenAfter]);
+        std::mt19937 rng(5300 + seed);
+        addPortableNoiseToSyms(syms, sigma, rng);
+
+        rade_text_t rx = rade_text_create();
+        rade_text_enable_stats_output(rx, 0);
+        RxState state;
+        rade_text_set_rx_callback(rx, onTextRx, &state);
+        for (float sym : syms) {
+            int callsBefore = state.callCount;
+            rade_text_rx_symbol(rx, sym);
+            if (state.callCount > callsBefore) {
+                deliveries++;
+                if (state.received == mixA || state.received == mixB) {
+                    wrong++;
+                    printf("  seed %d: delivered '%s'\n", seed, state.received.c_str());
+                }
+            }
+        }
+        rade_text_destroy(rx);
+    }
+    bool changeOk = deliveries > 0 && wrong == 0;
+    printf("  %s -> %s  sigma=%.1f  %d seeds: %d deliveries, %d joining the two  %s\n",
+           before, after, sigma, SEEDS, deliveries, wrong, changeOk ? "PASS" : "FAIL");
+    ok &= changeOk;
+
+    printf("Blocks of different messages not joined: %s\n\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1851,6 +1959,7 @@ int main()
     success &= test30_block_aligned_during_sweep();
     success &= test31_combining_survives_slip();
     success &= test32_combining_follows_message_change();
+    success &= test33_blocks_of_different_messages_not_joined();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;
