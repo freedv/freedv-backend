@@ -44,7 +44,9 @@ constexpr int MODEM_RATE = RADE_MODEM_SAMPLE_RATE;   // 8 kHz
 constexpr int SPEECH_CHUNK = SPEECH_RATE / 50;       // 20 ms
 constexpr int MODEM_CHUNK = MODEM_RATE / 50;
 
-int CallsignsReceived = 0;
+// Bumped by the RX worker inside the rade_text callback, read by the test
+// thread.
+std::atomic<int> CallsignsReceived{0};
 
 void drainInto(GenericFIFO<short>* fifo, std::vector<short>& out)
 {
@@ -222,12 +224,12 @@ bool secondTransmissionStartsClean()
     double seconds2 = (double)modem2.size() / MODEM_RATE;
     double receivedSeconds = (double)received.size() / SPEECH_RATE;
     // Each transmission is 5 s of speech plus the end-of-over burst.
-    bool result = seconds1 >= 5.0 && std::abs(seconds2 - seconds1) < 0.3 && CallsignsReceived == 2 &&
+    bool result = seconds1 >= 5.0 && std::abs(seconds2 - seconds1) < 0.3 && CallsignsReceived.load() == 2 &&
                   receivedSeconds > 8.0 && receivedSeconds < 14.0;
     if (!result)
     {
         std::cerr << "[transmissions " << seconds1 << " s and " << seconds2 << " s of modem audio, "
-                  << CallsignsReceived << " callsigns received, " << receivedSeconds << " s of speech back]...";
+                  << CallsignsReceived.load() << " callsigns received, " << receivedSeconds << " s of speech back]...";
     }
 
     txThread.reset();

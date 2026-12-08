@@ -21,6 +21,7 @@
 
 #include <thread>
 
+#include "../Semaphore.h"
 #include "../SocketIoClient.h"
 #include "../UdpHandler.h"
 
@@ -55,6 +56,14 @@ protected:
     // UdpHandler doesn't receive (receiveImpl_() is a no-op), so this is never
     // called; required because it's pure virtual.
     virtual void onReceive_(const char*, int, char*, int) override {}
+};
+
+// Lets a test park the worker thread, so a queued task can be made to run
+// after the caller's own buffers are gone.
+class GateHandler : public TestUdpHandler
+{
+public:
+    void enqueueGate(Semaphore& gate) { enqueue_([&gate]() { gate.wait(); }); }
 };
 
 // UDP socket listening on an ephemeral port, optionally a member of a
@@ -526,6 +535,91 @@ bool testSocketIoClientDisconnectWithoutWebsocket()
 }
 
 
+// send() hands back a future, so not waiting on it is legitimate use, and the
+// buffers are the caller's (a temporary string, a json blob freed right after
+// the call). The task used to capture the raw host/buf pointers and read them
+// on the worker thread. The gate task ahead of it keeps the send queued until
+// they are certainly gone: without the task owning its copies, AddressSanitizer
+// reports the read in resolveIpAddress_()/sendto().
+bool testUnawaitedSendCopiesItsBuffers()
+{
+    std::cout << "Test 10 (un-awaited send outlives the caller's buffers): ";
+
+    Listener v4(AF_INET);
+    GateHandler handler;
+    handler.open().wait(); // no host: unbound socket, destination per send call
+
+    Semaphore gate;
+    handler.enqueueGate(gate);
+
+    {
+        std::string host = "127.0.0.1";
+        std::string msg = "late payload";
+        handler.send(host.c_str(), v4.port(), msg.c_str(), (int) msg.size()); // not awaited
+    }   // host and msg die here, while the send task is still queued
+
+    gate.signal();
+    bool result = CHECK(v4.receive(2000) == "late payload");
+    return report(result);
+}
+
+// Whether a socket without SO_REUSEADDR can bind 127.0.0.1 on this port, i.e.
+// whether nothing has it bound any more.
+bool udpPortFree(int port)
+{
+    int fd = testOpenSocket(AF_INET, SOCK_DGRAM);
+    if (fd < 0)
+    {
+        return false;
+    }
+    struct sockaddr_in in;
+    memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    in.sin_port = htons(port);
+    bool ok = bind(fd, (struct sockaddr*)&in, sizeof(in)) == 0;
+    testCloseSocket(fd);
+    return ok;
+}
+
+// ~UdpHandler drains what is queued, so an un-awaited open() can recreate the
+// socket and its receive thread there, after the destructor's close has run.
+// The destructor has to close again afterwards: ~thread on the still-joinable
+// receiveThread_ would abort the process, and otherwise the socket stays bound.
+bool testUnawaitedOpenIsClosedOnTeardown()
+{
+    std::cout << "Test 11 (un-awaited open() is closed by the destructor): ";
+
+    int port = -1;
+    {
+        Listener probe;      // finds a free port, and frees it again
+        port = probe.port();
+    }
+    bool result = CHECK(port > 0);
+
+    // The check below can tell a bound port from a free one.
+    {
+        TestUdpHandler handler;
+        handler.open("127.0.0.1", port).wait();
+        result &= CHECK(!udpPortFree(port));
+    }
+    result &= CHECK(udpPortFree(port));
+
+    Semaphore gate;
+    std::thread releaser([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        gate.signal();
+    });
+    {
+        GateHandler handler;
+        handler.enqueueGate(gate);            // park the worker thread
+        handler.open("127.0.0.1", port);      // binds, starts receiveThread_; never awaited
+    }   // the drain runs openImpl_() here, then the destructor closes it
+    releaser.join();
+
+    result &= CHECK(udpPortFree(port));
+    return report(result);
+}
 } // namespace
 
 int main(int, char**)
@@ -537,6 +631,8 @@ int main(int, char**)
     result &= testBindToMulticastGroup();
     result &= testIpv6Multicast();
     result &= testBadAddresses();
+    result &= testUnawaitedSendCopiesItsBuffers();
+    result &= testUnawaitedOpenIsClosedOnTeardown();
 #if !defined(_WIN32)
     result &= testSocketExhaustion();
 #endif // !defined(_WIN32)
