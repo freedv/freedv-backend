@@ -140,6 +140,59 @@ jobs:
         cd build
         ctest --output-on-failure --timeout 1800
 
+  # RealtimeSanitizer, as freedv-gui's WITH_RTSAN=1 jobs use: a lock, an
+  # allocation or a blocking call reached from a FREEDV_NONBLOCKING function
+  # (the pipeline steps' execute(), for example) fails the test. Needs clang
+  # 20 or later, which ubuntu-26.04 ships. Linux only, as in freedv-gui's
+  # Linux RTSan jobs; the macOS one needs Homebrew LLVM.
+  rtsan:
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install required packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install clang python3 python3-dev python3-venv
+
+    - name: Check clang supports RTSan
+      run: |
+        clang --version
+        echo 'int main() { return 0; }' > rtsan-check.c
+        clang -fsanitize=realtime rtsan-check.c -o rtsan-check
+        ./rtsan-check
+
+    - name: Configure Python
+      run: |
+        python3 -m venv rade-venv
+        . ./rade-venv/bin/activate
+        pip install torch matplotlib
+
+    - name: Configure build
+      run: |
+        mkdir build
+        cd build
+        cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+          -DCMAKE_C_FLAGS="-fsanitize=realtime -fno-omit-frame-pointer" \
+          -DCMAKE_CXX_FLAGS="-fsanitize=realtime -fno-omit-frame-pointer" \
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=realtime" \
+          -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=realtime" \
+          -DRADAE_PYTHON_EXECUTABLE=${{ github.workspace }}/rade-venv/bin/python3 -DBUILD_BACKEND_UNITTESTS=1 ..
+
+    - name: Build backend and tests
+      run: |
+        cd build
+        cmake --build . -j4
+
+    - name: Run tests
+      env:
+        # RTSan stops at the first report by default; this names the frames.
+        RTSAN_OPTIONS: halt_on_error=1:symbolize=1
+      run: |
+        cd build
+        ctest --output-on-failure --timeout 1800
+
   # Builds with clang source-based coverage, runs the tests and posts a
   # coverage summary on the run's summary page (HTML report as an artifact).
   coverage:
