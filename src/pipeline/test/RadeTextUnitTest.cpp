@@ -1829,9 +1829,11 @@ static bool test32_combining_follows_message_change()
 // ended where the cycle puts it, so the message arrives as soon as every
 // block has been heard once, from any join offset.
 //
-// The transmitter restarts at block 0 when its message changes, so the
-// second half checks that a change partway through the cycle still never
-// joins a block of the old message to one of the new.
+// The second half changes the message at every point from partway through
+// the old block 1 to the end of the old block 0. A block of the old message
+// is only ever joined to one of the new when the change lands within
+// RADE_TEXT_SLIP_MAX symbols of the old cycle's block 0 boundary, and then
+// only once; the new message is always delivered.
 // ---------------------------------------------------------------------------
 static bool test33_early_blocks_kept()
 {
@@ -1884,11 +1886,15 @@ static bool test33_early_blocks_kept()
            cs, cycleLen, late, wrongDeliveries, worst, passed ? "PASS" : "FAIL");
     ok &= passed;
 
-    // A change of message partway through the cycle, after the receiver
-    // has block 1 of the old message but before it hears that message's
-    // block 0. (A change landing within RADE_TEXT_SLIP_MAX symbols of the
-    // old cycle's own block 0 boundary is the one case that can't be told
-    // from the old message carrying on.)
+    // A change of message at every point from partway through the old
+    // block 1 to the end of the old block 0, one symbol at a time. The
+    // transmitter restarts at block 0 on the change, so the old block 1 the
+    // receiver holds lines up with the new block 0 only when the change lands
+    // within RADE_TEXT_SLIP_MAX (2) symbols of the old cycle's block 0
+    // boundary. There, and only there, the two are delivered spliced, once.
+    // This runs short of combining (RADE_TEXT_COMBINE_MIN_COPIES cycles),
+    // which splices after a change on its own, with or without this keep.
+    const int slipMax = 2; // RADE_TEXT_SLIP_MAX
     const char* before = "VE3/KG6AOV";
     const char* after = "PA0/W1AWXY";
     rade_text_t tx2 = rade_text_create();
@@ -1899,10 +1905,12 @@ static bool test33_early_blocks_kept()
     auto cycleAfter = pullSymbols(tx2, cycleLen);
     rade_text_destroy(tx2);
 
-    int mixed = 0, missed = 0, changes = 0;
-    const int join = 40; // partway through block 0
-    for (int changeAt = (cycleLen - join) + 3; changeAt < (cycleLen - join) + CODEWORD_SYMS - 3; changeAt += 4) {
+    int mixed = 0, mixedAtSeam = 0, missed = 0, changes = 0;
+    const int join = 40;                 // partway through block 0
+    const int seam = cycleLen - join;    // where the old block 0 would start
+    for (int changeAt = CODEWORD_SYMS - join + 20; changeAt < seam + CODEWORD_SYMS; changeAt++) {
         changes++;
+        const bool atSeam = std::abs(changeAt - seam) <= slipMax;
         rade_text_t rx = rade_text_create();
         rade_text_enable_stats_output(rx, 0);
         RxState state;
@@ -1912,18 +1920,27 @@ static bool test33_early_blocks_kept()
         rade_text_destroy(rx);
 
         bool gotAfter = false;
+        int mixedHere = 0;
         for (auto& r : state.allReceived) {
-            if (r != before && r != after) {
-                if (mixed < 3) printf("  change at %d: delivered '%s'\n", changeAt, r.c_str());
+            if (r != before && r != after) mixedHere++;
+            gotAfter |= (r == after);
+        }
+        if (atSeam) {
+            mixedAtSeam += mixedHere;
+            if (mixedHere > 1) {
+                printf("  change at %d (at the seam): %d spliced deliveries\n", changeAt, mixedHere);
                 mixed++;
             }
-            gotAfter |= (r == after);
+        } else if (mixedHere > 0) {
+            if (mixed < 3) printf("  change at %d: %d spliced deliveries\n", changeAt, mixedHere);
+            mixed++;
         }
         missed += !gotAfter;
     }
     passed = mixed == 0 && missed == 0;
-    printf("  %s -> %s at %d points in the cycle: mixed %d, new one missed %d  %s\n",
-           before, after, changes, mixed, missed, passed ? "PASS" : "FAIL");
+    printf("  %s -> %s at %d points in the cycle: mixed away from the seam %d, "
+           "at the seam %d (one each at most), new one missed %d  %s\n",
+           before, after, changes, mixed, mixedAtSeam, missed, passed ? "PASS" : "FAIL");
     ok &= passed;
 
     printf("Block decoded before block 0 kept: %s\n\n", ok ? "PASS" : "FAIL");

@@ -852,15 +852,25 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
         // (cycleBlocks - b) codewords before this block 0 ends, give or take
         // RADE_TEXT_SLIP_MAX slipped symbols.
         //
+        // The block that ended just before this block 0 is the last one, so
+        // rx_cycle_blocks is already known here even on a receiver's first
+        // pass. With combine confirmation on, a confirmed block's endSym is
+        // the end of the later copy that confirmed it, which is just as
+        // good a measure.
+        //
         // The transmitter restarts at block 0 whenever its message changes,
         // so a block of the old message only lines up with the new block 0
         // if the change fell within RADE_TEXT_SLIP_MAX symbols of the old
         // cycle's own block 0 boundary, and the receiver hadn't yet
         // delivered the old message in that pass. Then the two are spliced
         // into one delivery, once, before the next pass delivers the new
-        // message whole. A change mid-over is rare to begin with (FreeDV
-        // holds a callsign change until it's back on receive, and a
-        // receiver resets when sync drops between overs).
+        // message whole (test 33). That adds nothing to what combining
+        // already does after a change: the accumulators hold the old
+        // message for a few cycles, and their decodes are spliced with the
+        // new message's at any point of the change. So a change mid-over
+        // isn't safe for this format; FreeDV holds a callsign change until
+        // it's back on receive, and a receiver resets when sync drops
+        // between overs.
         const int cycleBlocks = fields.lastBlock ? 1 : obj->rx_cycle_blocks;
         bool keep[RADE_TEXT_MAX_BLOCKS] = {};
         int keptTotal = -1;
