@@ -229,9 +229,14 @@ rotation of it is a codeword.
   sample, the sweep only accepts a decode if there is a **unique** winner across all 112
   rotations.
 * A successfully decoded, CRC-valid block is folded into per-message reassembly state
-  (`rade_text_ingest_block_()`): `block_index == 0` always
-  (re)starts a fresh reassembly (the only available signal that a new pass through the
-  transmitter's block cycle has begun, since a receiver may join mid-cycle). Once every
+  (`rade_text_ingest_block_()`): `block_index == 0` (re)starts reassembly (the only
+  available signal that a new pass through the transmitter's block cycle has begun,
+  since a receiver may join mid-cycle). The exception: a later block from the
+  not-yet-delivered pass is kept if it ended exactly where the cycle puts it,
+  `(cycleBlocks - b)` codewords before this block 0 ended, give or take
+  `RADE_TEXT_SLIP_MAX` symbols, so a receiver that joined partway through block 0
+  needn't wait a whole extra cycle. Blocks found by the rotation sweep have no known
+  end time and are never kept. Once every
   block up to the one flagged `last_block` has been seen, the full string is
   reconstructed and delivered exactly once per cycle via the callback registered with
   `rade_text_set_rx_callback()`.
