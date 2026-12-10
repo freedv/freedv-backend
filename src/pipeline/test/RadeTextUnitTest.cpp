@@ -40,6 +40,7 @@
 #include "../ldpc_encode.h"
 #include "../../util/logging/ulog.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -1643,7 +1644,9 @@ static bool test30_block_aligned_during_sweep()
 // RADE_TEXT_SLIP_MAX isn't followed, and decays out as before.)
 //
 // The noise is addPortableNoiseToSyms(), so the counts are the same on every
-// platform. Measured: 32 of 40 with the slip tracking, 12 without. Each run
+// platform. Measured: 32 of 40 with the slip tracking, 12 without; then 31
+// once a block decoded ahead of block 0 was kept (test 33), which brought
+// one VE3/KG6AOV seed's only delivery forward to before the slip. Each run
 // costs an LDPC decode or so per symbol per accumulator, hence few seeds and
 // no more symbols than needed: this is among the slowest tests here,
 // especially under the sanitizers.
@@ -1815,6 +1818,118 @@ static bool test32_combining_follows_message_change()
     return passed;
 }
 
+// ---------------------------------------------------------------------------
+// Test 33: a later block decoded before block 0 isn't thrown away.
+//
+// A receiver that joins partway through block 0 of a two-block message
+// decodes block 1 first. Block 0 restarts reassembly, and used to discard
+// that block 1, so the message only arrived once block 1 came round again:
+// a whole extra cycle (~9 s on air; FreeDV's receive_not_a_callsign GUI
+// test saw ~18 s from keying to "109HA2376"). Now block 1 is kept when it
+// ended where the cycle puts it, so the message arrives as soon as every
+// block has been heard once, from any join offset.
+//
+// The transmitter restarts at block 0 when its message changes, so the
+// second half checks that a change partway through the cycle still never
+// joins a block of the old message to one of the new.
+// ---------------------------------------------------------------------------
+static bool test33_early_blocks_kept()
+{
+    printf("=== Test 33: a block decoded before block 0 is kept ===\n");
+
+    bool ok = true;
+    const char* cs = "109HA2376"; // 9 chars -> 2 blocks
+    const int numBlocks = expectedBlocks(cs);
+    const int cycleLen = CODEWORD_SYMS * numBlocks;
+
+    rade_text_t tx = rade_text_create();
+    rade_text_enable_stats_output(tx, 0);
+    rade_text_generate_tx_string(tx, cs, (int)strlen(cs));
+    auto cycle = pullSymbols(tx, cycleLen);
+    rade_text_destroy(tx);
+
+    int late = 0, wrongDeliveries = 0, worst = 0;
+    for (int off = 0; off < cycleLen; off++) {
+        // Every block has been heard whole once, at the latest, when the
+        // first complete copy of each has ended.
+        int heardAll = 0;
+        for (int b = 0; b < numBlocks; b++) {
+            int end = (b + 1) * CODEWORD_SYMS - off;
+            while (end < CODEWORD_SYMS) end += cycleLen;
+            heardAll = std::max(heardAll, end);
+        }
+
+        rade_text_t rx = rade_text_create();
+        rade_text_enable_stats_output(rx, 0);
+        RxState state;
+        rade_text_set_rx_callback(rx, onTextRx, &state);
+        int deliveredAt = -1;
+        for (int i = 0; i < heardAll + 2 * cycleLen && deliveredAt < 0; i++) {
+            rade_text_rx_symbol(rx, cycle[(off + i) % cycleLen]);
+            if (state.callCount > 0) deliveredAt = i + 1;
+        }
+        rade_text_destroy(rx);
+
+        for (auto& r : state.allReceived) wrongDeliveries += (r != cs);
+        if (deliveredAt < 0 || deliveredAt > heardAll) {
+            late++;
+            if (late <= 5)
+                printf("  offset=%-4d delivered after %d symbols, every block heard after %d\n",
+                       off, deliveredAt, heardAll);
+        }
+        worst = std::max(worst, deliveredAt < 0 ? INT_MAX : deliveredAt - heardAll);
+    }
+    bool passed = late == 0 && wrongDeliveries == 0;
+    printf("  %s from every one of %d join offsets: late %d, wrong %d, worst %+d symbols  %s\n",
+           cs, cycleLen, late, wrongDeliveries, worst, passed ? "PASS" : "FAIL");
+    ok &= passed;
+
+    // A change of message partway through the cycle, after the receiver
+    // has block 1 of the old message but before it hears that message's
+    // block 0. (A change landing within RADE_TEXT_SLIP_MAX symbols of the
+    // old cycle's own block 0 boundary is the one case that can't be told
+    // from the old message carrying on.)
+    const char* before = "VE3/KG6AOV";
+    const char* after = "PA0/W1AWXY";
+    rade_text_t tx2 = rade_text_create();
+    rade_text_enable_stats_output(tx2, 0);
+    rade_text_generate_tx_string(tx2, before, (int)strlen(before));
+    auto cycleBefore = pullSymbols(tx2, cycleLen);
+    rade_text_generate_tx_string(tx2, after, (int)strlen(after));
+    auto cycleAfter = pullSymbols(tx2, cycleLen);
+    rade_text_destroy(tx2);
+
+    int mixed = 0, missed = 0, changes = 0;
+    const int join = 40; // partway through block 0
+    for (int changeAt = (cycleLen - join) + 3; changeAt < (cycleLen - join) + CODEWORD_SYMS - 3; changeAt += 4) {
+        changes++;
+        rade_text_t rx = rade_text_create();
+        rade_text_enable_stats_output(rx, 0);
+        RxState state;
+        rade_text_set_rx_callback(rx, onTextRx, &state);
+        for (int i = 0; i < changeAt; i++) rade_text_rx_symbol(rx, cycleBefore[(join + i) % cycleLen]);
+        for (int i = 0; i < 3 * cycleLen; i++) rade_text_rx_symbol(rx, cycleAfter[i % cycleLen]);
+        rade_text_destroy(rx);
+
+        bool gotAfter = false;
+        for (auto& r : state.allReceived) {
+            if (r != before && r != after) {
+                if (mixed < 3) printf("  change at %d: delivered '%s'\n", changeAt, r.c_str());
+                mixed++;
+            }
+            gotAfter |= (r == after);
+        }
+        missed += !gotAfter;
+    }
+    passed = mixed == 0 && missed == 0;
+    printf("  %s -> %s at %d points in the cycle: mixed %d, new one missed %d  %s\n",
+           before, after, changes, mixed, missed, passed ? "PASS" : "FAIL");
+    ok &= passed;
+
+    printf("Block decoded before block 0 kept: %s\n\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1851,6 +1966,7 @@ int main()
     success &= test30_block_aligned_during_sweep();
     success &= test31_combining_survives_slip();
     success &= test32_combining_follows_message_change();
+    success &= test33_early_blocks_kept();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;
