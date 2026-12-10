@@ -13,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#include <string>
 
 #include "RADETransmitStep.h"
 #include "RADEReceiveStep.h"
@@ -36,7 +37,7 @@ struct RadeSession
     RadeSession()
     {
         char modelFile[1] = {0};
-        dv = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER);
+        dv = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
         assert(dv != nullptr);
         encState = lpcnet_encoder_create();
         assert(encState != nullptr);
@@ -318,12 +319,14 @@ bool rxAppliesFrequencyOffset()
     }
 
     // A receiver configured with a non-zero frequency offset must shift the
-    // incoming stream instead of passing it through unmodified.
+    // incoming stream instead of passing it through unmodified. (An offset
+    // within the ±31 Hz V2 acquires over: from rade_c PR #31, a signal
+    // further off than that is rejected as a false sync, and gives nothing.)
     RadeSession session;
     std::unique_ptr<RADEReceiveStep> step(new RADEReceiveStep(
         session.dv, &session.fargan, nullptr,
         +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
-        +[]() FREEDV_NONBLOCKING { return 50.0f; }));
+        +[]() FREEDV_NONBLOCKING { return 20.0f; }));
     auto out = run(*step, modem);
     bool result = !out.empty();
     if (!result)
@@ -333,20 +336,19 @@ bool rxAppliesFrequencyOffset()
     return result;
 }
 
-bool rxEooWithoutCallsignText()
+bool rxTextWithoutCallsignTextState()
 {
-    // Modem audio with a callsign-carrying end-of-over, from a transmitter
-    // whose rade state was told which EOO bits to send.
+    // V2 streams the callsign one data symbol per modem frame (~25 bits/s)
+    // rather than in the end-of-over. Ten seconds carries the one-block
+    // message about twice, with time for the receiver to acquire first.
     RadeSession session;
-    rade_text_t radeText = rade_text_create();
-    std::vector<float> eooSyms(rade_n_eoo_bits(session.dv));
-    rade_text_generate_tx_string(radeText, "K6AQ", 4, eooSyms.data(), (int)eooSyms.size());
-    rade_tx_set_eoo_bits(session.dv, eooSyms.data());
+    rade_text_t txText = rade_text_create();
+    rade_text_generate_tx_string(txText, "K6AQ", 4);
 
     std::vector<short> modem;
     {
-        std::unique_ptr<RADETransmitStep> tx(session.makeTx());
-        modem = run(*tx, makeSpeechLike(RADE_SPEECH_SAMPLE_RATE, 2.0f));
+        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.encState, txText));
+        modem = run(*tx, makeSpeechLike(RADE_SPEECH_SAMPLE_RATE, 10.0f));
         tx->restartVocoder();
         int drained = -1;
         while (drained != 0)
@@ -355,36 +357,165 @@ bool rxEooWithoutCallsignText()
             if (drained > 0) modem.insert(modem.end(), out, out + drained);
         }
     }
+    rade_text_destroy(txText);
     modem.insert(modem.end(), RADE_MODEM_SAMPLE_RATE, 0); // settle the decoder
 
-    // A receiver with callsign text state proves the EOO really is on the wire.
+    // A receiver with callsign text state proves the text really is on the wire.
     int callsigns = 0;
-    rade_text_set_rx_callback(radeText, +[](rade_text_t, const char* txt, int length, void* state) {
+    rade_text_t rxText = rade_text_create();
+    rade_text_set_rx_callback(rxText, +[](rade_text_t, const char* txt, int length, void* state) {
         if (length == 4 && strncmp(txt, "K6AQ", 4) == 0) (*reinterpret_cast<int*>(state))++;
     }, &callsigns);
     {
         RadeSession textSession;
         std::unique_ptr<RADEReceiveStep> textRx(new RADEReceiveStep(
-            textSession.dv, &textSession.fargan, radeText,
+            textSession.dv, &textSession.fargan, rxText,
             +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
             +[]() FREEDV_NONBLOCKING { return 0.0f; }));
         run(*textRx, modem);
     }
+    rade_text_destroy(rxText);
 
-    // The same stream through a receiver with no text state on a fresh rade
-    // state: the EOO must pass through unhandled instead of crashing.
+    // The same stream through a receiver with no text state: the data
+    // symbols must be ignored and the speech decoded as usual.
     RadeSession rxSession;
-    rade_tx_set_eoo_bits(rxSession.dv, eooSyms.data());
     std::unique_ptr<RADEReceiveStep> plainRx(rxSession.makeRx());
     auto out = run(*plainRx, modem);
 
-    bool result = callsigns == 1 && !out.empty();
+    bool result = callsigns >= 1 && !out.empty();
     if (!result)
     {
         std::cerr << "[" << callsigns << " callsigns on the text receiver, " << out.size()
                   << " output samples on the plain one]...";
     }
-    rade_text_destroy(radeText);
+    return result;
+}
+
+// reset() discards the text decoder's position in the transmitter's cycle,
+// which is what a half-duplex hiatus leaves stale: the combining
+// accumulators index symbols by arrival count, so without it the symbols
+// either side of the gap would be summed as if they carried the same bits.
+//
+// Checked directly: one symbol short of a whole codeword is fed to the text
+// decoder, the step is reset, and the last symbol must then decode nothing --
+// it would complete the codeword (and deliver the callsign, as the control
+// without the reset shows) if reset() had left the decoder alone.
+bool rxResetDiscardsTextPosition()
+{
+    constexpr int CODEWORD_SYMS = 112;
+    rade_text_t txText = rade_text_create();
+    rade_text_generate_tx_string(txText, "K6AQ", 4);
+    std::vector<float> syms(CODEWORD_SYMS);
+    for (float& sym : syms) sym = rade_text_tx_next_symbol(txText);
+    rade_text_destroy(txText);
+
+    auto deliveries = [&](bool resetStep) {
+        int got = 0;
+        rade_text_t rxText = rade_text_create();
+        rade_text_set_rx_callback(rxText, +[](rade_text_t, const char*, int, void* state) {
+            (*reinterpret_cast<int*>(state))++;
+        }, &got);
+        RadeSession rxSession;
+        std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
+            rxSession.dv, &rxSession.fargan, rxText,
+            +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
+            +[]() FREEDV_NONBLOCKING { return 0.0f; }));
+        for (int i = 0; i < CODEWORD_SYMS - 1; i++) rade_text_rx_symbol(rxText, syms[i]);
+        if (resetStep) rx->reset();
+        rade_text_rx_symbol(rxText, syms[CODEWORD_SYMS - 1]);
+        rx.reset();
+        rade_text_destroy(rxText);
+        return got;
+    };
+
+    int withoutReset = deliveries(false);
+    int withReset = deliveries(true);
+    bool result = withoutReset == 1 && withReset == 0;
+    if (!result)
+    {
+        std::cerr << "[" << withoutReset << " deliveries without reset (want 1), " << withReset
+                  << " after reset (want 0)]...";
+    }
+    return result;
+}
+
+// Text deliveries recorded by a rade_text RX callback. The callback runs on
+// the real-time RX path (under rtsan in sanitizer builds), so it records into
+// fixed storage rather than allocating.
+struct Deliveries
+{
+    static constexpr int MAX_DELIVERIES = 64;
+    static constexpr int MAX_TEXT = 64;
+    char text[MAX_DELIVERIES][MAX_TEXT];
+    int count = 0;     // deliveries stored in text[]
+    int overflow = 0;  // deliveries that didn't fit
+};
+
+// And through the modem: reset() half-way through a stream must leave the
+// text decoder working, the callsign arriving again out of the second half
+// alone, and nothing that isn't the callsign arriving at all.
+bool rxResetMidStreamKeepsTextDecoding()
+{
+    RadeSession session;
+    rade_text_t txText = rade_text_create();
+    rade_text_generate_tx_string(txText, "K6AQ", 4);
+
+    std::vector<short> modem;
+    {
+        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.encState, txText));
+        modem = run(*tx, makeSpeechLike(RADE_SPEECH_SAMPLE_RATE, 20.0f));
+        tx->restartVocoder();
+        int drained = -1;
+        while (drained != 0)
+        {
+            short* out = tx->execute(nullptr, 0, &drained);
+            if (drained > 0) modem.insert(modem.end(), out, out + drained);
+        }
+    }
+    rade_text_destroy(txText);
+
+    Deliveries deliveries;
+    rade_text_t rxText = rade_text_create();
+    rade_text_set_rx_callback(rxText, +[](rade_text_t, const char* txt, int length, void* state) {
+        Deliveries* d = reinterpret_cast<Deliveries*>(state);
+        if (d->count >= Deliveries::MAX_DELIVERIES || length >= Deliveries::MAX_TEXT)
+        {
+            d->overflow++;
+            return;
+        }
+        memcpy(d->text[d->count], txt, length);
+        d->text[d->count][length] = '\0';
+        d->count++;
+    }, &deliveries);
+
+    RadeSession rxSession;
+    std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
+        rxSession.dv, &rxSession.fargan, rxText,
+        +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
+        +[]() FREEDV_NONBLOCKING { return 0.0f; }));
+
+    // A hiatus half-way through, as going half-duplex is: the first half is
+    // decoded, then the step is reset before the second half arrives.
+    const size_t half = modem.size() / 2;
+    run(*rx, std::vector<short>(modem.begin(), modem.begin() + half));
+    const int beforeReset = deliveries.count;
+    rx->reset();
+    run(*rx, std::vector<short>(modem.begin() + half, modem.end()));
+    rx.reset();
+    rade_text_destroy(rxText);
+
+    // A delivery that didn't fit can't be checked, so it fails the test.
+    bool result = beforeReset > 0 && deliveries.count > beforeReset && deliveries.overflow == 0;
+    for (int i = 0; i < deliveries.count; i++)
+    {
+        result &= (strcmp(deliveries.text[i], "K6AQ") == 0);
+    }
+
+    if (!result)
+    {
+        std::cerr << "[" << beforeReset << " deliveries before the reset, " << (deliveries.count - beforeReset)
+                  << " after, " << deliveries.overflow << " that didn't fit]...";
+    }
     return result;
 }
 
@@ -432,7 +563,9 @@ int main()
     TEST_CASE(txLargeFeedStopsAtOutputLimit);
     TEST_CASE(txRestartQueueOverflowDropsEoo);
     TEST_CASE(rxAppliesFrequencyOffset);
-    TEST_CASE(rxEooWithoutCallsignText);
+    TEST_CASE(rxTextWithoutCallsignTextState);
+    TEST_CASE(rxResetDiscardsTextPosition);
+    TEST_CASE(rxResetMidStreamKeepsTextDecoding);
     TEST_CASE(rxSingleExecuteClampsAtOutputCapacity);
 
     rade_finalize();

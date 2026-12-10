@@ -32,8 +32,9 @@ target_include_directories(fdv_audio_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 if(BUILD_BACKEND_UNITTESTS)
 # Real speech from the RADE sources, for tests that need it (see
 # test/SpeechSample.h).
-ExternalProject_Get_Property(build_rade SOURCE_DIR)
-set(RADE_SPEECH_WAV "${SOURCE_DIR}/wav/all.wav")
+# rade_SOURCE_DIR covers the RADE_C_SOURCE_DIR override too; asking the
+# build_rade ExternalProject for it fails when that override skips creating it.
+set(RADE_SPEECH_WAV "${rade_SOURCE_DIR}/wav/all.wav")
 
 macro(DefineUnitTest utName)
     add_executable(${utName} test/${utName}.cpp)
@@ -71,6 +72,26 @@ DefineUnitTest(RadeTextTest)
 target_link_libraries(RadeTextTest PRIVATE rade opus samplerate)
 
 DefineUnitTest(RadeTextUnitTest)
+
+# Monte Carlo evaluation of rade_text receive combining (not run by ctest;
+# see test/RadeTextSim.cpp). Compiles rade_text.cpp directly and always
+# optimizes since the simulation is too slow to be useful at -O0.
+add_executable(RadeTextSim test/RadeTextSim.cpp rade_text.cpp)
+target_compile_options(RadeTextSim PRIVATE -O2)
+find_package(Threads REQUIRED)
+target_link_libraries(RadeTextSim PRIVATE fdv_util Threads::Threads)
+target_include_directories(RadeTextSim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+# Time-to-decode of rade_text callsigns through the real RADE V2 modem and a
+# simulated HF channel (not run by ctest; see test/RadeTextOtaSim.cpp).
+# Linked like RadeTextTest: fdv_audio_pipeline must come first, otherwise
+# configuring a clean tree fails because the rade IMPORTED target's include
+# directory doesn't exist until build_rade has run.
+add_executable(RadeTextOtaSim test/RadeTextOtaSim.cpp)
+target_compile_options(RadeTextOtaSim PRIVATE -O2)
+target_link_libraries(RadeTextOtaSim PRIVATE fdv_audio_pipeline fdv_util rade opus)
+target_include_directories(RadeTextOtaSim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set_target_properties(RadeTextOtaSim PROPERTIES BUILD_RPATH "${CMAKE_BUILD_RPATH};${rade_BINARY_DIR}/src")
 
 DefineUnitTest(RADEFeatureExpanderTest)
 target_link_libraries(RADEFeatureExpanderTest PRIVATE rade opus)
@@ -166,5 +187,11 @@ endif()
 # Allow up to 1 hour: 42 rate combinations (RADE NN inference on CPU can be
 # significantly slower than real-time).
 set_tests_properties(pipeline_MinimalTxRxThreadTest PROPERTIES TIMEOUT 3600)
+
+# The rade_text suite is 31 decodes-plus-combining cases; under TSan on macOS
+# it needed 556s at 80 slip runs and blew the macro's 600s cap at 96. macOS
+# ASan needs 224s for the same binary, so it's the sanitizer's slowdown, not a
+# hang.
+set_tests_properties(pipeline_RadeTextUnitTest PROPERTIES TIMEOUT 1200)
 
 endif(BUILD_BACKEND_UNITTESTS)

@@ -142,8 +142,12 @@ RADEReceiveStep::RADEReceiveStep(
     featuresOut_ = new float[rade_n_features_in_out(dv_)];
     assert(featuresOut_ != nullptr);
 
-    eooOut_ = new float[rade_n_eoo_bits(dv_)];
-    assert(eooOut_ != nullptr);
+    // V1 writes its EOO soft bits into rade_rx()'s eoo_out argument whenever it
+    // detects an EOO (rade_rx.c memcpy's into it), so hand it a buffer rather
+    // than nullptr; V2 ignores the argument. rade_n_eoo_bits() is 0 for V2.
+    eooBits_ = rade_n_eoo_bits(dv_);
+    eooBitsOut_ = new float[eooBits_ > 0 ? eooBits_ : 1];
+    assert(eooBitsOut_ != nullptr);
 
     pendingFeatures_ = new float[NB_TOTAL_FEATURES];
     assert(pendingFeatures_ != nullptr);
@@ -161,8 +165,8 @@ RADEReceiveStep::~RADEReceiveStep()
     delete[] inputBuf_;
     delete[] inputBufCplx_;
     delete[] featuresOut_;
-    delete[] eooOut_;
     delete[] pendingFeatures_;
+    delete[] eooBitsOut_;
     outputSamples_ = nullptr;
 
     if (featuresFile_ != nullptr)
@@ -229,7 +233,7 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
         // demod per frame processing
         for(int i=0; i<nin; i++)
         {
-            inputBufCplx_[i].real = inputBuf_[i] / 32767.0;
+            inputBufCplx_[i].real = inputBuf_[i] * (2.0f / RADE_INT16_SCALE);
             inputBufCplx_[i].imag = 0.0;
         }
 
@@ -241,19 +245,28 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
         int hasEooOut = 0;
 
         FREEDV_BEGIN_VERIFIED_SAFE
-            nout = rade_rx(dv_, featuresOut_, &hasEooOut, eooOut_, rxFdmOffset_);
+            nout = rade_rx(dv_, featuresOut_, &hasEooOut, eooBitsOut_, rxFdmOffset_);
+
+            // Store current mistune state (for use by clients to show tuning arrows).
+            currentMistuneState_.store(rade_mistune(dv_), std::memory_order_release);
         FREEDV_END_VERIFIED_SAFE
 
-        if (hasEooOut && textPtr_ != nullptr)
+        // The streamed data symbol is V2 only: with a V1 handle
+        // rade_rx_get_data_symbol() returns 0.0f, so feeding it would push a
+        // symbol stream of nothing into the text decoder.
+        if (nout > 0 && (textPtr_ != nullptr) && (eooBits_ == 0))
         {
-            FREEDV_BEGIN_REALTIME_UNSAFE
+            float dataSym = 0.0f;
+            FREEDV_BEGIN_VERIFIED_SAFE
+                dataSym = rade_rx_get_data_symbol(dv_);
 
-            // Handle RX of bits from EOO.
-            rade_text_rx(textPtr_, eooOut_, rade_n_eoo_bits(dv_) / 2);
+                // Feed the streamed data symbol (~25 bits/s) into the text decoder.
+                rade_text_rx_symbol(textPtr_, dataSym);
 
-            FREEDV_END_REALTIME_UNSAFE
+            FREEDV_END_VERIFIED_SAFE
         }
-        else if (!hasEooOut)
+
+        if (!hasEooOut)
         {
             if (featuresFile_)
             {
@@ -298,7 +311,16 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
         sync = rade_sync(dv_);
     FREEDV_END_VERIFIED_SAFE
 
-    syncState_.store(sync, std::memory_order_release);
+    int prevSync = syncState_.exchange(sync, std::memory_order_acq_rel);
+
+    // Position within the text transmitter's cycle is lost along with sync,
+    // so previously received symbols can no longer be combined with new ones.
+    if (prevSync && !sync && textPtr_ != nullptr)
+    {
+        FREEDV_BEGIN_VERIFIED_SAFE
+            rade_text_rx_reset(textPtr_);
+        FREEDV_END_VERIFIED_SAFE
+    }
     
     // In RADEV1, SNR is only valid when in sync. It cannot be assumed
     // that the SNR remains valid when not in sync (for instance, we
@@ -323,6 +345,18 @@ void RADEReceiveStep::reset() FREEDV_NONBLOCKING
 {
     inputSampleFifo_.reset();
     pendingFeaturesIdx_ = 0;
+
+    // Our position in the transmitter's text cycle is lost along with the
+    // buffered samples, so the combining accumulators (which index symbols by
+    // arrival count) must restart with it. Nothing else clears them if sync
+    // never visibly dropped: a hiatus while we transmit, for instance, leaves
+    // rade_sync() reporting 1 the moment RX resumes.
+    if (textPtr_ != nullptr)
+    {
+        FREEDV_BEGIN_VERIFIED_SAFE
+            rade_text_rx_reset(textPtr_);
+        FREEDV_END_VERIFIED_SAFE
+    }
 }
 
 void RADEReceiveStep::utFeatureThreadEntry_()

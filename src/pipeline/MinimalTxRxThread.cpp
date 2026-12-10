@@ -90,19 +90,27 @@ void MinimalTxRxThread::initializePipeline_()
     
     if (m_tx)
     {
-        auto txStep = new RADETransmitStep(rade_, encState_);
+        auto txStep = new RADETransmitStep(rade_, encState_, radeText_);
         txStep->setNarrowbandInput(inputSampleRate_ <= 8000);
-        auto agcStep = new AgcStep(txStep->getInputSampleRate());
-        auto rnnoiseStep = new RNNoiseStep();
-        pipeline_->appendPipelineStep(rnnoiseStep);
-        pipeline_->appendPipelineStep(agcStep);
+
+        if (!disableProcessing_)
+        {
+            auto agcStep = new AgcStep(txStep->getInputSampleRate());
+            auto rnnoiseStep = new RNNoiseStep();
+            pipeline_->appendPipelineStep(rnnoiseStep);
+            pipeline_->appendPipelineStep(agcStep);
+        }
+      
         pipeline_->appendPipelineStep(txStep);
         // Kept for the worker's own use (restartVocoder() at end of over); no
         // other thread reads it.
         txStep_.store(txStep, std::memory_order_release);
         
-        auto levelAdjustStep = new LevelAdjustStep(outputSampleRate_, +[]() FREEDV_NONBLOCKING { return TxScaleFactor_; });
-        pipeline_->appendPipelineStep(levelAdjustStep);
+        if (!disableProcessing_)
+        {
+            auto levelAdjustStep = new LevelAdjustStep(outputSampleRate_, +[]() FREEDV_NONBLOCKING { return TxScaleFactor_; });
+            pipeline_->appendPipelineStep(levelAdjustStep);
+        }
     }
     else
     {
@@ -112,6 +120,7 @@ void MinimalTxRxThread::initializePipeline_()
             thisObj->sync_.store(step->getSync(), std::memory_order_release); 
         }, +[]() FREEDV_NONBLOCKING { return 0.0f; /* no freq shift */ });
         radeRxStep->setStateObj(this);
+        rxStep_ = radeRxStep;
         pipeline_->appendPipelineStep(radeRxStep);
       
         auto bwExpandStep = new BandwidthExpandStep();
@@ -150,6 +159,18 @@ void* MinimalTxRxThread::Entry()
     startSem_.wait();
     clearFifos_();
 
+    // The rade_text_t may already have been receiving -- under an earlier
+    // thread, before a stop/start or a device change -- and a new RADE
+    // receiver starts out of sync, so RADEReceiveStep's own reset on losing
+    // sync never fires: without this, it would combine the new session's
+    // symbols with the old one's accumulators at an arbitrary offset. Done
+    // here, on the worker, as rade_text_rx_reset() takes no lock and has to
+    // run on the thread that feeds rade_text_rx_symbol().
+    if (rxStep_ != nullptr)
+    {
+        rxStep_->reset();
+    }
+
     while (m_run.load(std::memory_order_acquire))
     {
         //log_info("thread woken up: m_tx=%d", (int)m_tx);
@@ -176,13 +197,14 @@ void* MinimalTxRxThread::Entry()
 
     // The pipeline owns the transmit step; don't leave a dangling pointer to it.
     txStep_.store(nullptr, std::memory_order_release);
+    rxStep_ = nullptr;
 
     // Force pipeline to delete itself when we're done with the thread.
     pipeline_ = nullptr;
     
     // Return to normal scheduling
     helper->clearHelperRealTime();
-    
+
     return NULL;
 }
 
@@ -395,6 +417,20 @@ void MinimalTxRxThread::rxProcessing_(IRealtimeHelper* helper) noexcept
     if (!processInputFifo)
     {
         clearFifos_();
+        rxGapSeen_ = true;
+    }
+    else if (rxGapSeen_)
+    {
+        // RX resumes after a hiatus (we were transmitting, so its input was
+        // dropped). That gap is not a whole number of modem frames, so the
+        // text decoder's position in the transmitter's cycle -- and the
+        // combining accumulators built on it -- is stale: reset the step, as
+        // the TX side does when it re-enters TX (deferReset_).
+        rxGapSeen_ = false;
+        if (rxStep_ != nullptr)
+        {
+            rxStep_->reset();
+        }
     }
 
     int nsam_one_speech_frame = (getRxNumSpeechSamples() * outputSampleRate_) / RADE_SPEECH_SAMPLE_RATE;
