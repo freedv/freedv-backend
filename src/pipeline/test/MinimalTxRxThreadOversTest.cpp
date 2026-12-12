@@ -28,6 +28,10 @@ extern "C"
 #include "SpeechSample.h"
 #include "../util/GenericFIFO.h"
 
+#ifndef M_PI // not defined by every C library (e.g. on Windows)
+#define M_PI 3.14159265358979323846
+#endif
+
 using namespace std::chrono_literals;
 
 std::atomic<bool> g_tx(false);
