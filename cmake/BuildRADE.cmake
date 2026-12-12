@@ -2,7 +2,18 @@ if(CMAKE_CROSSCOMPILING)
     set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE})
 endif()
 
-set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DBUILD_OSX_UNIVERSAL=${BUILD_OSX_UNIVERSAL} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DOPUS_URL=https://github.com/xiph/opus/archive/940d4e5af64351ca8ba8390df3f555484c567fbb.zip)
+set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DBUILD_OSX_UNIVERSAL=${BUILD_OSX_UNIVERSAL} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE})
+
+# rade_c builds Opus from its 1.6.1 release tarball by default (SHA-256
+# checked, model data included, no autogen.sh). Pass RADE_OPUS_URL (and
+# RADE_OPUS_URL_HASH) to use a local copy of the tarball, or an unpacked
+# directory, e.g. to build without network access.
+if(RADE_OPUS_URL)
+    set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DOPUS_URL=${RADE_OPUS_URL})
+endif()
+if(RADE_OPUS_URL_HASH)
+    set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DOPUS_URL_HASH=${RADE_OPUS_URL_HASH})
+endif()
 
 # rade_c is itself a CMake project, built here as a nested ExternalProject
 # configure/build rather than via add_subdirectory(). That nested cmake
@@ -20,10 +31,13 @@ if(CMAKE_CXX_COMPILER_LAUNCHER)
 endif()
 
 # Pinned to a commit so builds don't change underneath us: rade_c has no
-# releases, and its main branch moves (V2 work lands there). This is main as of
-# 2026-11-30, which CI here last passed with (2026-12-03); move it deliberately,
-# re-running the tests.
-set(RADE_C_GIT_TAG 79e3374f1cebd8bbccf037243c7f6d83b1ebac14)
+# releases, and its main branch moves (V2 work lands there); move it
+# deliberately, re-running the tests.
+#
+# TESTING: freedv/rade_c#42 (speech-api), not yet merged: rade_speech.h, an
+# opaque struct rade, librade exporting only rade_*, install rules, API 2.5
+# (librade.so.2), and Opus 1.6.1 from its release tarball.
+set(RADE_C_GIT_TAG 78bf2f2f0b12dda991f7338a6a53353422e04445)
 
 include(ExternalProject)
 ExternalProject_Add(build_rade
