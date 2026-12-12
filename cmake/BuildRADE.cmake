@@ -37,7 +37,7 @@ endif()
 # TESTING: freedv/rade_c#42 (speech-api), not yet merged: rade_speech.h, an
 # opaque struct rade, librade exporting only rade_*, install rules, API 2.5
 # (librade.so.2), and Opus 1.6.1 from its release tarball.
-set(RADE_C_GIT_TAG 78bf2f2f0b12dda991f7338a6a53353422e04445)
+set(RADE_C_GIT_TAG 9d1123795d30eeb2d580ddb4a24e4b126d759dfe)
 
 include(ExternalProject)
 ExternalProject_Add(build_rade
