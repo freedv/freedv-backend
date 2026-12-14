@@ -1,3 +1,9 @@
+(Note: most of this repository is licensed under the BSD license below. The
+ exceptions are files in src/util whose headers say they're licensed under
+ the GNU Lesser General Public License version 2.1 (LICENSES/LGPL-2.1.txt),
+ and third-party code under its own license. See LICENSES/README.md.)
+
+
 BSD 2-Clause License
 
 Copyright (c) 2026, Mooneer Salem

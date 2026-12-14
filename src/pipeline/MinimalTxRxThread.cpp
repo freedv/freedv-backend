@@ -38,20 +38,19 @@ using namespace std::chrono_literals;
 #include "MinimalTxRxThread.h"
 #include "../pipeline/paCallbackData.h"
 
-#include "../../pipeline/AgcStep.h"
-#include "../../pipeline/RNNoiseStep.h"
-#include "../../pipeline/ResampleStep.h"
-#include "../../pipeline/LevelAdjustStep.h"
-#include "../../pipeline/RADEReceiveStep.h"
-#include "../../pipeline/BandwidthExpandStep.h"
+#include "AgcStep.h"
+#include "RNNoiseStep.h"
+#include "ResampleStep.h"
+#include "LevelAdjustStep.h"
+#include "RADEReceiveStep.h"
+#include "BandwidthExpandStep.h"
 
-#include "../../util/logging/ulog.h"
-#include "../../os/os_interface.h"
+#include "../util/logging/ulog.h"
+#include "../os/os_interface.h"
 
-#include "../../pipeline/pipeline_defines.h"
+#include "pipeline_defines.h"
 
-extern std::atomic<bool> g_tx;
-extern std::atomic<bool> endingTx;
+#include "pipeline_globals.h"
 std::atomic<bool> g_eoo_enqueued;
 
 static const float TxScaleFactor_ = 2.0;

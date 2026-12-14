@@ -45,7 +45,7 @@
 #include <functional>
 #include "IReporter.h"
 
-#include "../3rdparty/yyjson/yyjson.h"
+#include "yyjson.h"
 
 // FreeDV Reporter default hostname
 #define FREEDV_REPORTER_DEFAULT_HOSTNAME "qso.freedv.org"

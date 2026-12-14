@@ -39,7 +39,7 @@
 #include <ctime>
 #include <cstring>
 
-#include "../3rdparty/yyjson/yyjson.h"
+#include "yyjson.h"
 #include "../util/logging/ulog.h"
 
 UdpReporter::UdpReporter(std::string address, int port)

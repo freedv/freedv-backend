@@ -1,0 +1,25 @@
+# The FreeDV backend's libraries, as imported targets:
+#
+#   FreeDVBackend::fdv_audio_pipeline  RADE TX/RX and audio processing steps
+#   FreeDVBackend::fdv_reporting       FreeDV Reporter, PSK Reporter and the like
+#   FreeDVBackend::fdv_util            Threads, timers, sockets, logging (ulog)
+#   FreeDVBackend::fdv_os_wrapper      OS-specific helpers
+#
+# Each brings its include directories, the libraries it needs and the
+# compile definitions its headers depend on (ULOG_ASYNC, ENABLE_TLS_SUPPORT:
+# these change structure layouts, so every user must agree with the build).
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+# Built as: shared (ON) or static (OFF) libraries.
+set(FREEDV_BACKEND_SHARED @FREEDV_BACKEND_SHARED@)
+
+find_dependency(Threads)
+# librade: rade_c's own package (installed with the backend, when it was
+# built along with it).
+find_dependency(rade 2.5 CONFIG)
+@FREEDV_BACKEND_CONFIG_DEPS@
+include("${CMAKE_CURRENT_LIST_DIR}/FreeDVBackendTargets.cmake")
+check_required_components(freedv-backend)
