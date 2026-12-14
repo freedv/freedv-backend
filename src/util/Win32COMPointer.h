@@ -1,212 +1,149 @@
 //=========================================================================
 // Name:            Win32COMPointer.h
-// Purpose:         Smart pointer implementation for COM objects.
-//                  Original implementation at https://learn.microsoft.com/en-us/archive/msdn-magazine/2015/february/windows-with-c-com-smart-pointers-revisited.
+// Purpose:         Smart pointer for COM objects.
 //
-// Authors:         Kenny Kerr with modifications by Mooneer Salem
+// Authors:         Mooneer Salem
 // License:
 //
 //  All rights reserved.
 //
-//  This library is free software; you can redistribute it and/or modify
-//  it under the terms of the GNU Lesser General Public License version 2.1,
-//  as published by the Free Software Foundation.  This library is
-//  distributed in the hope that it will be useful, but WITHOUT ANY
-//  WARRANTY; without even the implied warranty of MERCHANTABILITY or
-//  FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
-//  License for more details.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
 //
-//  You should have received a copy of the GNU Lesser General Public License
-//  along with this library; if not, see <http://www.gnu.org/licenses/>.
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 //=========================================================================
 
 #ifndef WIN32_COM_POINTER_H
 #define WIN32_COM_POINTER_H
 
-#include <cassert>
+#include <cassert> // (not used here, but code using ComPtr may rely on it)
+#include <cstddef>
+#include <utility>
 
+// Owns one reference to a COM object (anything with AddRef() and Release()),
+// releasing it when it's replaced or destroyed. Interface is the COM
+// interface pointed to, e.g. ComPtr<IMMDevice>.
 template <typename Interface>
 class ComPtr
 {
 public:
-    // Hide AddRef and Release to prevent overriding ComPtr counting
-    class RemoveAddRefRelease : public Interface
-    {
-    private:
-        ULONG __stdcall AddRef();
-        ULONG __stdcall Release();
-    };
-    
     ComPtr() noexcept = default;
-    ComPtr(std::nullptr_t) noexcept
-        : m_ptr(nullptr)
-    { }
+    ComPtr(std::nullptr_t) noexcept {}
 
-    ComPtr(ComPtr const & other) noexcept :
-      m_ptr(other.m_ptr)
+    ComPtr(const ComPtr& other) noexcept
+        : ptr_(other.ptr_)
     {
-      InternalAddRef();
+        addRef_();
     }
-    
+
     ComPtr(ComPtr&& other) noexcept
-        : m_ptr(other.m_ptr)
+        : ptr_(std::exchange(other.ptr_, nullptr))
     {
-        other.m_ptr = nullptr;
     }
-    
-    template <typename T>
-    ComPtr(ComPtr<T> const & other) noexcept :
-      m_ptr(other.m_ptr)
+
+    // From a pointer to a derived interface.
+    template <typename Other>
+    ComPtr(const ComPtr<Other>& other) noexcept
+        : ptr_(other.Get())
     {
-      InternalAddRef();
+        addRef_();
     }
-    
-    template <typename T>
-    ComPtr(ComPtr<T> && other) noexcept :
-      m_ptr(other.m_ptr)
-    {
-      other.m_ptr = nullptr;
-    }
-    
+
     ~ComPtr() noexcept
     {
-      InternalRelease();
+        Reset();
     }
-  
-    RemoveAddRefRelease* operator->() const noexcept
+
+    // (By value: copies and moves, and nullptr, all come through here.)
+    ComPtr& operator=(ComPtr other) noexcept
     {
-        return static_cast<RemoveAddRefRelease*>(m_ptr);
+        Swap(other);
+        return *this;
     }
-    
-    ComPtr & operator=(ComPtr const & other) noexcept
+
+    Interface* operator->() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    Interface* Get() const noexcept { return ptr_; }
+
+    // For a COM call's out parameter (e.g. IMMDeviceEnumerator::GetDevice):
+    // drops the object held, if any, so the call can store its own.
+    Interface** GetAddressOf() noexcept
     {
-      InternalCopy(other.m_ptr);
-      return *this;
+        Reset();
+        return &ptr_;
     }
-    
-    template <typename T>
-    ComPtr & operator=(ComPtr<T> const & other) noexcept
-    {
-      InternalCopy(other.m_ptr);
-      return *this;
-    }
-    
-    template <typename T>
-    ComPtr & operator=(ComPtr<T> && other) noexcept
-    {
-      InternalMove(other);
-      return *this;
-    }
-    
-    void Swap(ComPtr & other) noexcept
-    {
-      Interface * temp = m_ptr;
-      m_ptr = other.m_ptr;
-      other.m_ptr = temp;
-    }
-    
-    template <typename Interface2>
-    void swap(ComPtr<Interface> & left, 
-      ComPtr<Interface2> & right) noexcept
-    {
-      left.Swap(right);
-    }
-    
-    explicit operator bool() const noexcept
-    {
-      return nullptr != m_ptr;
-    }
-    
+
+    // Drops the object held, if any.
     void Reset() noexcept
     {
-      InternalRelease();
+        if (Interface* ptr = std::exchange(ptr_, nullptr))
+        {
+            ptr->Release();
+        }
     }
-    
-    Interface * Get() const noexcept
+
+    // Takes over a reference the caller already holds.
+    void Attach(Interface* ptr) noexcept
     {
-      return m_ptr;
+        Reset();
+        ptr_ = ptr;
     }
-    
-    Interface * Detach() noexcept
+
+    // Gives the reference held to the caller, who must release it.
+    Interface* Detach() noexcept
     {
-      Interface * temp = m_ptr;
-      m_ptr = nullptr;
-      return temp;
+        return std::exchange(ptr_, nullptr);
     }
-    
-    void Copy(Interface * other) noexcept
+
+    void Swap(ComPtr& other) noexcept
     {
-      InternalCopy(other);
+        std::swap(ptr_, other.ptr_);
     }
-    
-    void Attach(Interface * other) noexcept
+
+    // Asks the object for another of its interfaces (QueryInterface()):
+    // empty if it doesn't have it.
+    template <typename Other>
+    ComPtr<Other> As() const noexcept
     {
-      InternalRelease();
-      m_ptr = other;
+        ComPtr<Other> result;
+        if (ptr_ != nullptr)
+        {
+            // (The Windows SDK's IUnknown::QueryInterface(Q**) overload.)
+            ptr_->QueryInterface(result.GetAddressOf());
+        }
+        return result;
     }
-    
-    Interface ** GetAddressOf() noexcept
-    {
-      assert(m_ptr == nullptr);
-      return &m_ptr;
-    }
-    
-    void CopyTo(Interface ** other) const noexcept
-    {
-      InternalAddRef();
-      *other = m_ptr;
-    }
-    
-    template <typename T>
-    ComPtr<T> As() const noexcept
-    {
-      ComPtr<T> temp;
-      m_ptr->QueryInterface(temp.GetAddressOf());
-      return temp;
-    }
-  
+
 private:
-  Interface * m_ptr = nullptr;
-  
-  void InternalAddRef() const noexcept
-  {
-    if (m_ptr)
+    Interface* ptr_ = nullptr;
+
+    void addRef_() const noexcept
     {
-      m_ptr->AddRef();
+        if (ptr_ != nullptr)
+        {
+            ptr_->AddRef();
+        }
     }
-  }
-  
-  void InternalRelease() noexcept
-  {
-    Interface * temp = m_ptr;
-    if (temp)
-    {
-      m_ptr = nullptr;
-      temp->Release();
-    }
-  }
-  
-  void InternalCopy(Interface * other) noexcept
-  {
-    if (m_ptr != other)
-    {
-      InternalRelease();
-      m_ptr = other;
-      InternalAddRef();
-    }
-  }
-  
-  template <typename T>
-  void InternalMove(ComPtr<T> & other) noexcept
-  {
-    if (m_ptr != other.m_ptr)
-    {
-      InternalRelease();
-      m_ptr = other.m_ptr;
-      other.m_ptr = nullptr;
-    }
-  }
 };
 
 #endif // WIN32_COM_POINTER_H
