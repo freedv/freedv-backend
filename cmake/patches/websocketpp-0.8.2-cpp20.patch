@@ -1,32 +1,14 @@
 Changes to websocketpp 0.8.2 (https://github.com/zaphoyd/websocketpp) for C++20,
 which doesn't allow a template-id as a constructor or destructor name (GCC 11-13
-reject it, later compilers warn), and so that MinGW builds use std::thread. src/3rdparty/websocketpp has them; apply this
-(patch -p1, in the directory that has websocketpp/) to an installed copy used
-with FREEDV_BACKEND_USE_SYSTEM_WEBSOCKETPP.
+reject it, later compilers warn). They're backported from websocketpp's develop
+branch ("Remove use of simple template ids in constructors"), which has them.
+src/3rdparty/websocketpp has them; apply this (patch -p1, in the directory that
+has websocketpp/) to an installed copy used with
+FREEDV_BACKEND_USE_SYSTEM_WEBSOCKETPP.
 
-diff --git a/websocketpp/common/thread.hpp b/websocketpp/common/thread.hpp
-index 1b0472a..de326e5 100644
---- a/websocketpp/common/thread.hpp
-+++ b/websocketpp/common/thread.hpp
-@@ -36,11 +36,11 @@
- #if defined _WEBSOCKETPP_CPP11_INTERNAL_ && !defined _WEBSOCKETPP_NO_CPP11_THREAD_
-     // MinGW by default does not support C++11 thread/mutex so even if the
-     // internal check for C++11 passes, ignore it if we are on MinGW
--    #if (!defined(__MINGW32__) && !defined(__MINGW64__))
-+    //#if (!defined(__MINGW32__) && !defined(__MINGW64__))
-         #ifndef _WEBSOCKETPP_CPP11_THREAD_
-             #define _WEBSOCKETPP_CPP11_THREAD_
-         #endif
--    #endif
-+    //#endif
- #endif
- 
- // If we're on Visual Studio 2013 or higher and haven't explicitly disabled
-diff --git a/websocketpp/endpoint.hpp b/websocketpp/endpoint.hpp
-index c124b1d..9ce8a62 100644
 --- a/websocketpp/endpoint.hpp
 +++ b/websocketpp/endpoint.hpp
-@@ -109,7 +109,7 @@ public:
+@@ -109,7 +109,7 @@
  
  
      /// Destructor
@@ -35,11 +17,9 @@ index c124b1d..9ce8a62 100644
  
      #ifdef _WEBSOCKETPP_DEFAULT_DELETE_FUNCTIONS_
          // no copy constructor because endpoints are not copyable
-diff --git a/websocketpp/logger/basic.hpp b/websocketpp/logger/basic.hpp
-index 8451413..04b961f 100644
 --- a/websocketpp/logger/basic.hpp
 +++ b/websocketpp/logger/basic.hpp
-@@ -58,33 +58,33 @@ namespace log {
+@@ -58,33 +58,33 @@
  template <typename concurrency, typename names>
  class basic {
  public:
@@ -79,13 +59,7 @@ index 8451413..04b961f 100644
       : m_static_channels(other.m_static_channels)
       , m_dynamic_channels(other.m_dynamic_channels)
       , m_out(other.m_out)
-@@ -92,12 +92,12 @@ public:
-     
- #ifdef _WEBSOCKETPP_DEFAULT_DELETE_FUNCTIONS_
-     // no copy assignment operator because of const member variables
--    basic<concurrency,names> & operator=(basic<concurrency,names> const &) = delete;
-+    basic & operator=(basic<concurrency,names> const &) = delete;
- #endif // _WEBSOCKETPP_DEFAULT_DELETE_FUNCTIONS_
+@@ -97,7 +97,7 @@
  
  #ifdef _WEBSOCKETPP_MOVE_SEMANTICS_
      /// Move constructor

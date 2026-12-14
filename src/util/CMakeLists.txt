@@ -45,6 +45,11 @@ macro(fdv_util_settings tgt)
     # file). The other two pick ulog's features, the same for everyone.
     target_compile_definitions(${tgt} PUBLIC ULOG_ASYNC ULOG_HAVE_TIME ULOG_NO_COLOR)
 
+    # websocketpp (in this library's headers) only uses std::thread/std::mutex
+    # with MinGW when told to; otherwise it wants Boost's. PUBLIC, as it must be
+    # the same wherever websocketpp is included.
+    target_compile_definitions(${tgt} PUBLIC _WEBSOCKETPP_CPP11_THREAD_)
+
     # Diagnostic-only CSV logging (AgcStep): see ENABLE_AUDIO_DIAG_LOGGING.
     if(ENABLE_AUDIO_DIAG_LOGGING)
         target_compile_definitions(${tgt} PRIVATE FREEDV_ENABLE_AUDIO_DIAG_LOGGING)
