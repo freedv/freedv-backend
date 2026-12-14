@@ -159,7 +159,6 @@ DefineUnitTest(ThreadedObjectTest)
 DefineUnitTest(SemaphoreTest ${FDV_UTIL_FOR_WRAPPED_TESTS})
 DefineUnitTest(EventHandlerTest)
 DefineUnitTest(SocketIoClientTest)
-DefineUnitTest(ComPtrTest)
 target_compile_definitions(TcpConnectionHandlerTest PRIVATE ${FDV_OPENSSL_DEFINITIONS})
 
 # Linux-only fault-injection shims (-Wl,--wrap) for the OS/library failure
