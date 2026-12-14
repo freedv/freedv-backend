@@ -88,7 +88,7 @@ std::string utRxFeatureFile;
 std::string utTxFeatureFile;
 
 static constexpr float FS = RADE_MODEM_SAMPLE_RATE;
-static constexpr int NB_FEATURES = 36; // NB_TOTAL_FEATURES
+static constexpr int NB_FEATURES = 36; // RADE_SPEECH_NB_FEATURES
 static constexpr int CODEWORD_SYMS = 112; // LDPC(112,56)
 
 // Rayleigh process with Gaussian Doppler spectrum (sum of sinusoids with

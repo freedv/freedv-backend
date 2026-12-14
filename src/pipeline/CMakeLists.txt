@@ -22,10 +22,10 @@ add_library(fdv_audio_pipeline STATIC
     ldpc_decode.cpp
 )
 
-add_dependencies(fdv_audio_pipeline rade opus)
+add_dependencies(fdv_audio_pipeline rade)
 target_compile_options(fdv_audio_pipeline PRIVATE ${WARNINGS_AS_ERRORS_FLAGS})
 target_link_libraries(fdv_audio_pipeline PRIVATE ${LIBEBUR128} rnnoise fdv_os_wrapper samplerate fdv_util)
-target_link_libraries(fdv_audio_pipeline INTERFACE rade opus rnnoise)
+target_link_libraries(fdv_audio_pipeline INTERFACE rade rnnoise)
 target_include_directories(fdv_audio_pipeline PRIVATE ${CODEC2_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
 target_include_directories(fdv_audio_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -69,7 +69,7 @@ DefineUnitTest(ldpc_decode)
 DefineUnitTest(ldpc_encode)
 
 DefineUnitTest(RadeTextTest)
-target_link_libraries(RadeTextTest PRIVATE rade opus samplerate)
+target_link_libraries(RadeTextTest PRIVATE rade samplerate)
 
 DefineUnitTest(RadeTextUnitTest)
 
@@ -89,17 +89,17 @@ target_include_directories(RadeTextSim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMA
 # directory doesn't exist until build_rade has run.
 add_executable(RadeTextOtaSim test/RadeTextOtaSim.cpp)
 target_compile_options(RadeTextOtaSim PRIVATE -O2)
-target_link_libraries(RadeTextOtaSim PRIVATE fdv_audio_pipeline fdv_util rade opus)
+target_link_libraries(RadeTextOtaSim PRIVATE fdv_audio_pipeline fdv_util rade)
 target_include_directories(RadeTextOtaSim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set_target_properties(RadeTextOtaSim PROPERTIES BUILD_RPATH "${CMAKE_BUILD_RPATH};${rade_BINARY_DIR}/src")
 
 DefineUnitTest(RADEFeatureExpanderTest)
-target_link_libraries(RADEFeatureExpanderTest PRIVATE rade opus)
+target_link_libraries(RADEFeatureExpanderTest PRIVATE rade)
 
 DefineUnitTest(RadeStepResetTest)
-target_link_libraries(RadeStepResetTest PRIVATE rade opus samplerate)
+target_link_libraries(RadeStepResetTest PRIVATE rade samplerate)
 DefineUnitTest(RadeLoopbackTest)
-target_link_libraries(RadeLoopbackTest PRIVATE rade opus samplerate)
+target_link_libraries(RadeLoopbackTest PRIVATE rade samplerate)
 target_compile_definitions(RadeLoopbackTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
 #endif(LINUX)
 
@@ -152,13 +152,13 @@ if(NOT RADAE_PYTHON_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 DefineUnitTest(MinimalTxRxThreadOversTest)
-target_link_libraries(MinimalTxRxThreadOversTest PRIVATE rade opus samplerate)
+target_link_libraries(MinimalTxRxThreadOversTest PRIVATE rade samplerate)
 target_compile_definitions(MinimalTxRxThreadOversTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
 
 # Runs with or without Python; with it, radae's loss.py also scores the
 # received speech.
 DefineUnitTest(MinimalTxRxThreadTest)
-target_link_libraries(MinimalTxRxThreadTest PRIVATE rade opus samplerate)
+target_link_libraries(MinimalTxRxThreadTest PRIVATE rade samplerate)
 target_compile_definitions(MinimalTxRxThreadTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
 
 if(RADAE_PYTHON_EXECUTABLE)

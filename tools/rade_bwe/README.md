@@ -42,8 +42,7 @@ built with RADE (`build/rade_build/build_opus-prefix/src/build_opus/lpcnet_demo`
 5. Export to C. This also writes reference frames for
    `RADEFeatureExpanderTest`:
 
-       PYTHONPATH=<opus>/dnn/torch/weight-exchange \
-           export_c.py models/gan_a1_sr.pt out feats/test
+       export_c.py models/gan_a1_sr.pt out feats_sr/test
 
    Copy `out/rade_bwe_data.{c,h}` to `src/pipeline` and
    `out/rade_bwe_test_vectors.h` to `src/pipeline/test`.

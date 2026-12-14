@@ -36,6 +36,7 @@
 
 #include "../RADEFeatureExpander.h"
 #include "rade_bwe_test_vectors.h"
+#include "rade_speech.h"
 
 #include <cmath>
 #include <cstdio>
@@ -64,7 +65,7 @@ static Errors runFrames(RADEFeatureExpander& expander, int numFrames)
     Errors errors = {0, 0};
     for (int frame = 0; frame < numFrames; frame++)
     {
-        float features[NB_TOTAL_FEATURES] = {0};
+        float features[RADE_SPEECH_NB_FEATURES] = {0};
         memcpy(features, bwe_test_input[frame], sizeof(float) * BWE_TEST_FEATURES);
         expander.process(features);
         for (int index = 0; index < BWE_TEST_FEATURES; index++)
@@ -112,8 +113,8 @@ static bool test3_leaves_pitch_and_lpc_alone()
     bool ok = true;
     for (int frame = 0; frame < BWE_TEST_FRAMES; frame++)
     {
-        float features[NB_TOTAL_FEATURES];
-        for (int index = 0; index < NB_TOTAL_FEATURES; index++)
+        float features[RADE_SPEECH_NB_FEATURES];
+        for (int index = 0; index < RADE_SPEECH_NB_FEATURES; index++)
         {
             features[index] = 100.0f + index;
         }
@@ -121,7 +122,7 @@ static bool test3_leaves_pitch_and_lpc_alone()
         float pitch = features[PITCH_INDEX];
         expander.process(features);
         ok &= features[PITCH_INDEX] == pitch;
-        for (int index = BWE_TEST_FEATURES; index < NB_TOTAL_FEATURES; index++)
+        for (int index = BWE_TEST_FEATURES; index < RADE_SPEECH_NB_FEATURES; index++)
         {
             ok &= features[index] == 100.0f + index;
         }

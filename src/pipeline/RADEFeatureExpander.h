@@ -37,13 +37,7 @@
 #define AUDIO_PIPELINE__RADE_FEATURE_EXPANDER_H
 
 #include "../util/freedv_sanitizers.h"
-
-extern "C"
-{
-    #include "fargan_config.h"
-    #include "lpcnet.h"
-    #include "rade_bwe_data.h"
-}
+#include "rade_bwe_data.h"
 
 // Speech from an 8 kHz mic has nothing above 4 kHz, so the features RADE
 // encodes from it describe a dull, muffled voice even though RADE could
@@ -55,27 +49,29 @@ extern "C"
 // The model was trained on paired wideband/narrowband LibriSpeech features,
 // with an adversarial loss so that the predicted high band varies like real
 // speech rather than being averaged out. tools/rade_bwe has the scripts that
-// trained it and generated rade_bwe_data.c.
+// trained it and generated rade_bwe_data.c. The model is small enough (about
+// 150k multiply-adds a frame) to run here in plain C++, computed as PyTorch
+// does, without Opus's neural network code.
 class RADEFeatureExpander
 {
 public:
     RADEFeatureExpander();
 
     // Replaces the band energies and pitch correlation of one frame of
-    // features (NB_TOTAL_FEATURES floats, from
-    // lpcnet_compute_single_frame_features()) with the model's guess.
+    // features (RADE_SPEECH_NB_FEATURES floats, from
+    // rade_speech_enc_frame()) with the model's guess.
     void process(float* features) FREEDV_NONBLOCKING;
 
     // Forgets the speech seen so far, e.g. on a new transmission.
     void reset() FREEDV_NONBLOCKING;
 
 private:
-    RadeBwe model_;
-    float convMem_[BWE_CONV_STATE_SIZE];
-    float gru1State_[BWE_GRU1_STATE_SIZE];
-    float gru2State_[BWE_GRU2_STATE_SIZE];
+    // The last BWE_CONV_KERNEL_SIZE frames' model inputs, oldest first; the
+    // newest is filled in by process().
+    float convIn_[BWE_CONV_KERNEL_SIZE * BWE_CONV_IN_SIZE];
+    float gru1State_[BWE_GRU_SIZE];
+    float gru2State_[BWE_GRU_SIZE];
     bool firstFrame_;
-    int arch_;
 };
 
 #endif // AUDIO_PIPELINE__RADE_FEATURE_EXPANDER_H

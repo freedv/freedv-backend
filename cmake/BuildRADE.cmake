@@ -16,16 +16,28 @@ if(CMAKE_CROSSCOMPILING)
     set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DCMAKE_C_STANDARD_LIBRARIES=${CMAKE_C_STANDARD_LIBRARIES} -DCMAKE_CXX_STANDARD_LIBRARIES=${CMAKE_CXX_STANDARD_LIBRARIES})
 endif()
 
-set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DBUILD_OSX_UNIVERSAL=${BUILD_OSX_UNIVERSAL} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DOPUS_URL=https://github.com/xiph/opus/archive/940d4e5af64351ca8ba8390df3f555484c567fbb.zip)
+set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DBUILD_OSX_UNIVERSAL=${BUILD_OSX_UNIVERSAL} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE})
+
+# rade_c builds Opus from its 1.6.1 release tarball by default (SHA-256
+# checked, model data included, no autogen.sh). Pass RADE_OPUS_URL (and
+# RADE_OPUS_URL_HASH) to use a local copy of the tarball, or an unpacked
+# directory, e.g. to build without network access.
+if(RADE_OPUS_URL)
+    set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DOPUS_URL=${RADE_OPUS_URL})
+endif()
+if(RADE_OPUS_URL_HASH)
+    set(RADE_CMAKE_ARGS ${RADE_CMAKE_ARGS} -DOPUS_URL_HASH=${RADE_OPUS_URL_HASH})
+endif()
 
 set(RADE_C_SOURCE_DIR "" CACHE PATH "Path to an already-built local rade_c checkout to link against instead of downloading and building rade_c. Must have been configured/built with this same project's RADE_CMAKE_ARGS (see BuildRADE.cmake). Requires RADE_C_BINARY_DIR to also be set.")
-set(RADE_C_BINARY_DIR "" CACHE PATH "Path to the build directory produced by building the rade_c checkout referenced by RADE_C_SOURCE_DIR (contains librade and the bundled opus/fargan build artifacts). Requires RADE_C_SOURCE_DIR to also be set.")
+set(RADE_C_BINARY_DIR "" CACHE PATH "Path to the build directory produced by building the rade_c checkout referenced by RADE_C_SOURCE_DIR (contains src/librade). Requires RADE_C_SOURCE_DIR to also be set.")
 
 # Pinned to a commit so builds don't change underneath us: rade_c has no
-# releases, and its main branch moves (V2 work lands there). This is main as of
-# 2026-11-30, which CI here last passed with (2026-12-03); move it deliberately,
-# re-running the tests.
-set(RADE_C_GIT_TAG 79e3374f1cebd8bbccf037243c7f6d83b1ebac14)
+# releases, and its main branch moves (V2 work lands there); move it
+# deliberately, re-running the tests. This is main with freedv/rade_c#42
+# merged: rade_speech.h (LPCNet analysis, FARGAN synthesis and bandwidth
+# expansion behind librade's API), API 2.5 (librade.so.2), and Opus 1.6.1.
+set(RADE_C_GIT_TAG 28d4483acf7e4926a198b55d4efe1727d1b8dec5)
 
 if(RADE_C_SOURCE_DIR OR RADE_C_BINARY_DIR)
     if(NOT RADE_C_SOURCE_DIR OR NOT RADE_C_BINARY_DIR)
@@ -84,52 +96,5 @@ list(APPEND FREEDV_PACKAGE_SEARCH_PATHS ${BINARY_DIR}/src)
 set(rade_BINARY_DIR ${BINARY_DIR})
 set(rade_SOURCE_DIR ${SOURCE_DIR})
 
-add_library(opus STATIC IMPORTED)
-if(TARGET build_rade)
-    add_dependencies(opus build_rade)
-endif()
-set(FARGAN_ARM_CONFIG_H_FILE "${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/config.h")
-set(FARGAN_X86_CONFIG_H_FILE "${BINARY_DIR}/build_opus_x86-prefix/src/build_opus_x86/config.h")
-
-if(APPLE AND BUILD_OSX_UNIVERSAL)
-include_directories(SYSTEM
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/dnn
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/celt
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/silk
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/include)
-target_include_directories(opus INTERFACE
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/dnn
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/celt
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/silk
-    ${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/include)
-set_target_properties(opus PROPERTIES
-    IMPORTED_LOCATION "${BINARY_DIR}/libopus${CMAKE_STATIC_LIBRARY_SUFFIX}"
-)
-
-set(FARGAN_CONFIG_H_FILE "${BINARY_DIR}/build_opus_arm-prefix/src/build_opus_arm/config.h")
-else(APPLE AND BUILD_OSX_UNIVERSAL)
-target_include_directories(opus INTERFACE
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/dnn
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/celt
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/silk
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/include)
-include_directories(SYSTEM
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/dnn
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/celt
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/silk
-    ${BINARY_DIR}/build_opus-prefix/src/build_opus/include)
-set_target_properties(opus PROPERTIES
-    IMPORTED_LOCATION "${BINARY_DIR}/build_opus-prefix/src/build_opus/.libs/libopus${CMAKE_STATIC_LIBRARY_SUFFIX}"
-)
-set(FARGAN_CONFIG_H_FILE "${BINARY_DIR}/build_opus-prefix/src/build_opus/config.h")
-set(FARGAN_ARM_CONFIG_H_FILE "${FARGAN_CONFIG_H_FILE}")
-set(FARGAN_X86_CONFIG_H_FILE "${FARGAN_CONFIG_H_FILE}")
-endif(APPLE AND BUILD_OSX_UNIVERSAL)
-
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/fargan_config.h.in" "${CMAKE_CURRENT_BINARY_DIR}/fargan_config.h")
-target_include_directories(rade INTERFACE ${CMAKE_CURRENT_BINARY_DIR})
-include_directories("${CMAKE_CURRENT_BINARY_DIR}")
+# The vocoders (LPCNet, FARGAN, BBWENet) are reached through rade_speech.h, so
+# nothing here needs Opus's headers or the libopus.a librade is built with.

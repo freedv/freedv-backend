@@ -24,35 +24,33 @@ constexpr int MODEM_BLOCK = RADE_MODEM_SAMPLE_RATE / 50;
 struct RadeSession
 {
     struct rade* dv = nullptr;
-    LPCNetEncState* encState = nullptr;
-    FARGANState fargan;
+    rade_speech_enc* speechEnc = nullptr;
+    rade_speech_dec* speechDec = nullptr;
 
     RadeSession()
     {
         char modelFile[1] = {0};
         dv = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
         assert(dv != nullptr);
-        encState = lpcnet_encoder_create();
-        assert(encState != nullptr);
-
-        float zeros[320] = {0};
-        float inFeatures[5 * NB_TOTAL_FEATURES] = {0};
-        fargan_init(&fargan);
-        fargan_cont(&fargan, zeros, inFeatures);
+        speechEnc = rade_speech_enc_open();
+        assert(speechEnc != nullptr);
+        speechDec = rade_speech_dec_open();
+        assert(speechDec != nullptr);
     }
 
     ~RadeSession()
     {
-        lpcnet_encoder_destroy(encState);
+        rade_speech_dec_close(speechDec);
+        rade_speech_enc_close(speechEnc);
         rade_close(dv);
     }
 
-    RADETransmitStep* makeTx() { return new RADETransmitStep(dv, encState); }
+    RADETransmitStep* makeTx() { return new RADETransmitStep(dv, speechEnc); }
 
     RADEReceiveStep* makeRx()
     {
         return new RADEReceiveStep(
-            dv, &fargan, nullptr,
+            dv, speechDec, nullptr,
             +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
             +[]() FREEDV_NONBLOCKING { return 0.0f; });
     }

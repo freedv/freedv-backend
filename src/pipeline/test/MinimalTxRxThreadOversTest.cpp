@@ -11,13 +11,8 @@
 #include <thread>
 #include <vector>
 
-extern "C"
-{
-#include "fargan.h"
-#include "lpcnet.h"
-#include "fargan_config.h"
-}
 #include "rade_api.h"
+#include "rade_speech.h"
 
 #include "MinimalTxRxThread.h"
 #include "MinimalRealTimeHelper.h"
@@ -27,6 +22,10 @@ extern "C"
 #include "PipelineTestCommon.h"
 #include "SpeechSample.h"
 #include "../util/GenericFIFO.h"
+
+#ifndef M_PI // not defined by every C library (e.g. on Windows)
+#define M_PI 3.14159265358979323846
+#endif
 
 using namespace std::chrono_literals;
 
@@ -152,14 +151,8 @@ bool secondTransmissionStartsClean()
 
     char modelFile[1] = {0};
     struct rade* rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
-    LPCNetEncState* encState = lpcnet_encoder_create();
-    FARGANState fargan;
-    {
-        float zeros[320] = {0};
-        float inFeatures[5 * NB_TOTAL_FEATURES] = {0};
-        fargan_init(&fargan);
-        fargan_cont(&fargan, zeros, inFeatures);
-    }
+    rade_speech_enc* speechEnc = rade_speech_enc_open();
+    rade_speech_dec* speechDec = rade_speech_dec_open();
     rade_text_t radeText = rade_text_create();
     rade_text_generate_tx_string(radeText, "K6AQ", 4);
     CallsignsReceived = 0;
@@ -178,8 +171,8 @@ bool secondTransmissionStartsClean()
 
     auto txHelper = std::make_shared<MinimalRealtimeHelper>();
     auto rxHelper = std::make_shared<MinimalRealtimeHelper>();
-    auto txThread = std::make_unique<MinimalTxRxThread>(true, SPEECH_RATE, MODEM_RATE, txHelper, rade, encState, &fargan, radeText, &cbData);
-    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, rxHelper, rade, encState, &fargan, radeText, &cbData);
+    auto txThread = std::make_unique<MinimalTxRxThread>(true, SPEECH_RATE, MODEM_RATE, txHelper, rade, speechEnc, speechDec, radeText, &cbData);
+    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, rxHelper, rade, speechEnc, speechDec, radeText, &cbData);
     txThread->start(); rxThread->start();
     txThread->waitForReady(); rxThread->waitForReady();
 
@@ -246,7 +239,8 @@ bool secondTransmissionStartsClean()
     delete cbData.infifo1; delete cbData.outfifo1;
     delete cbData.infifo2; delete cbData.outfifo2;
     rade_text_destroy(radeText);
-    lpcnet_encoder_destroy(encState);
+    rade_speech_dec_close(speechDec);
+    rade_speech_enc_close(speechEnc);
     rade_close(rade);
     return result;
 }
@@ -255,14 +249,8 @@ bool threadGuardsStopOnHelperAndFullOutputFifo()
 {
     char modelFile[1] = {0};
     struct rade* rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER);
-    LPCNetEncState* encState = lpcnet_encoder_create();
-    FARGANState fargan;
-    {
-        float zeros[320] = {0};
-        float inFeatures[5 * NB_TOTAL_FEATURES] = {0};
-        fargan_init(&fargan);
-        fargan_cont(&fargan, zeros, inFeatures);
-    }
+    rade_speech_enc* speechEnc = rade_speech_enc_open();
+    rade_speech_dec* speechDec = rade_speech_dec_open();
     rade_text_t radeText = rade_text_create();
 
     paCallBackData cbData;
@@ -274,8 +262,8 @@ bool threadGuardsStopOnHelperAndFullOutputFifo()
     cbData.outfifo2 = new GenericFIFO<short>(MODEM_RATE + 2000);
     auto txHelper = std::make_shared<FlippableRealtimeHelper>();
     auto rxHelper = std::make_shared<FlippableRealtimeHelper>();
-    auto txThread = std::make_unique<MinimalTxRxThread>(true, SPEECH_RATE, MODEM_RATE, txHelper, rade, encState, &fargan, radeText, &cbData);
-    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, rxHelper, rade, encState, &fargan, radeText, &cbData);
+    auto txThread = std::make_unique<MinimalTxRxThread>(true, SPEECH_RATE, MODEM_RATE, txHelper, rade, speechEnc, speechDec, radeText, &cbData);
+    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, rxHelper, rade, speechEnc, speechDec, radeText, &cbData);
     txThread->start(); rxThread->start();
     txThread->waitForReady(); rxThread->waitForReady();
 
@@ -359,7 +347,8 @@ bool threadGuardsStopOnHelperAndFullOutputFifo()
     delete cbData.infifo1; delete cbData.outfifo1;
     delete cbData.infifo2; delete cbData.outfifo2;
     rade_text_destroy(radeText);
-    lpcnet_encoder_destroy(encState);
+    rade_speech_dec_close(speechDec);
+    rade_speech_enc_close(speechEnc);
     rade_close(rade);
     return result;
 }
@@ -378,14 +367,8 @@ bool gettersAnswerBeforeTheTransmitStepExists()
         std::cerr << "[rade_open failed]...";
         return false;
     }
-    LPCNetEncState* encState = lpcnet_encoder_create();
-    FARGANState fargan;
-    {
-        float zeros[320] = {0};
-        float inFeatures[5 * NB_TOTAL_FEATURES] = {0};
-        fargan_init(&fargan);
-        fargan_cont(&fargan, zeros, inFeatures);
-    }
+    rade_speech_enc* speechEnc = rade_speech_enc_open();
+    rade_speech_dec* speechDec = rade_speech_dec_open();
     rade_text_t radeText = rade_text_create();
 
     paCallBackData cbData;
@@ -395,8 +378,8 @@ bool gettersAnswerBeforeTheTransmitStepExists()
     cbData.outfifo2 = new GenericFIFO<short>(SPEECH_RATE);
 
     auto helper = std::make_shared<MinimalRealtimeHelper>();
-    auto txThread = std::make_unique<MinimalTxRxThread>(true, SPEECH_RATE, MODEM_RATE, helper, rade, encState, &fargan, radeText, &cbData);
-    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, helper, rade, encState, &fargan, radeText, &cbData);
+    auto txThread = std::make_unique<MinimalTxRxThread>(true, SPEECH_RATE, MODEM_RATE, helper, rade, speechEnc, speechDec, radeText, &cbData);
+    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, helper, rade, speechEnc, speechDec, radeText, &cbData);
 
     // Neither worker has run yet, so neither has a transmit step.
     const int bareEooSamples = rade_n_tx_eoo_out(rade);
@@ -424,7 +407,8 @@ bool gettersAnswerBeforeTheTransmitStepExists()
 
     rade_text_destroy(radeText);
     rade_close(rade);
-    lpcnet_encoder_destroy(encState);
+    rade_speech_dec_close(speechDec);
+    rade_speech_enc_close(speechEnc);
 
     bool result = txBefore > bareEooSamples && txAfter == txBefore &&
                   rxBefore == txBefore && rxAfter == rxBefore;

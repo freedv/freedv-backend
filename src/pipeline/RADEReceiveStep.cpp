@@ -36,7 +36,6 @@
 #include <cassert>
 #include <functional>
 #include "RADEReceiveStep.h"
-#include "lpcnet.h" // from Opus source tree
 #include "../util/realtime_fp.h"
 
 #if defined(__APPLE__)
@@ -59,7 +58,7 @@ using namespace std::chrono_literals;
 extern std::string utRxFeatureFile;
 #endif // !defined(DISABLE_UNIT_TEST)
 
-#define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / LPCNET_FRAME_SIZE) * rade_n_features_in_out(dv_))
+#define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / RADE_SPEECH_FRAME_SAMPLES) * rade_n_features_in_out(dv_))
 
 // reimplementations of below to use RADE_COMP instead of COMP.
 inline static RADE_COMP cmult(RADE_COMP a, RADE_COMP b)
@@ -101,10 +100,10 @@ static void freq_shift_coh(RADE_COMP rx_fdm_fcorr[], RADE_COMP rx_fdm[], float f
 }
 
 RADEReceiveStep::RADEReceiveStep(
-    struct rade* dv, FARGANState* fargan, rade_text_t textPtr, realtime_fp<void(RADEReceiveStep*)> const& syncFn,
+    struct rade* dv, rade_speech_dec* speechDec, rade_text_t textPtr, realtime_fp<void(RADEReceiveStep*)> const& syncFn,
     realtime_fp<float()> const& freqOffsetFn)
     : dv_(dv)
-    , fargan_(fargan)
+    , speechDec_(speechDec)
     , inputSampleFifo_(rade_nin_max(dv) + 1)
     , pendingFeatures_(nullptr)
     , pendingFeaturesIdx_(0)
@@ -149,7 +148,7 @@ RADEReceiveStep::RADEReceiveStep(
     eooBitsOut_ = new float[eooBits_ > 0 ? eooBits_ : 1];
     assert(eooBitsOut_ != nullptr);
 
-    pendingFeatures_ = new float[NB_TOTAL_FEATURES];
+    pendingFeatures_ = new float[RADE_SPEECH_NB_FEATURES];
     assert(pendingFeatures_ != nullptr);
 
     rxFdmOffset_ = new RADE_COMP[rade_nin_max(dv_)];
@@ -204,8 +203,8 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
         // that can complete several LPCNET frames at once. Reserve room for
         // every frame a single call can produce before running it, so the
         // frame memcpy below can never write past the end of outputSamples_.
-        int maxFramesPerCall = (pendingFeaturesIdx_ + rade_n_features_in_out(dv_)) / NB_TOTAL_FEATURES;
-        if (*numOutputSamples + maxFramesPerCall * LPCNET_FRAME_SIZE >= maxSamples)
+        int maxFramesPerCall = (pendingFeaturesIdx_ + rade_n_features_in_out(dv_)) / RADE_SPEECH_NB_FEATURES;
+        if (*numOutputSamples + maxFramesPerCall * RADE_SPEECH_FRAME_SAMPLES >= maxSamples)
         {
             break;
         }
@@ -280,25 +279,25 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
             for (int i = 0; i < nout; i++)
             {
                 pendingFeatures_[pendingFeaturesIdx_++] = featuresOut_[i];
-                if (pendingFeaturesIdx_ == NB_TOTAL_FEATURES)
+                if (pendingFeaturesIdx_ == RADE_SPEECH_NB_FEATURES)
                 {
                     pendingFeaturesIdx_ = 0;
 
                     // FARGAN processing (features->analog audio)
-                    float fpcm[LPCNET_FRAME_SIZE];
-                    short pcm[LPCNET_FRAME_SIZE];
-                    FREEDV_BEGIN_VERIFIED_SAFE 
-                    fargan_synthesize(fargan_, fpcm, pendingFeatures_);
-                    FREEDV_END_VERIFIED_SAFE 
+                    float fpcm[RADE_SPEECH_FRAME_SAMPLES];
+                    short pcm[RADE_SPEECH_FRAME_SAMPLES];
+                    FREEDV_BEGIN_VERIFIED_SAFE
+                    rade_speech_dec_frame(speechDec_, pendingFeatures_, fpcm);
+                    FREEDV_END_VERIFIED_SAFE
 
-                    for (int i = 0; i < LPCNET_FRAME_SIZE; i++) 
+                    for (int i = 0; i < RADE_SPEECH_FRAME_SAMPLES; i++) 
                     {
                         pcm[i] = (int)floor(.5 + std::min(32767.f, std::max(-32767.f, 32768.f*fpcm[i])));
                     }
 
-                    memcpy(outputSamplePtr, pcm, sizeof(short) * LPCNET_FRAME_SIZE);
-                    *numOutputSamples += LPCNET_FRAME_SIZE;
-                    outputSamplePtr += LPCNET_FRAME_SIZE;
+                    memcpy(outputSamplePtr, pcm, sizeof(short) * RADE_SPEECH_FRAME_SAMPLES);
+                    *numOutputSamples += RADE_SPEECH_FRAME_SAMPLES;
+                    outputSamplePtr += RADE_SPEECH_FRAME_SAMPLES;
                 }
             }
         }

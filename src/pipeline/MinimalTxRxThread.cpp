@@ -71,7 +71,7 @@ int MinimalTxRxThread::getTxNNomModemSamples() const
 
 int MinimalTxRxThread::getRxNumSpeechSamples() const
 {
-    return rade_n_features_in_out(rade_) * LPCNET_FRAME_SIZE / NB_TOTAL_FEATURES;
+    return rade_n_features_in_out(rade_) * RADE_SPEECH_FRAME_SAMPLES / RADE_SPEECH_NB_FEATURES;
 }
 
 // Experimental options for potential future release:
@@ -90,7 +90,7 @@ void MinimalTxRxThread::initializePipeline_()
     
     if (m_tx)
     {
-        auto txStep = new RADETransmitStep(rade_, encState_, radeText_);
+        auto txStep = new RADETransmitStep(rade_, speechEnc_, radeText_);
         txStep->setNarrowbandInput(inputSampleRate_ <= 8000);
 
         if (!disableProcessing_)
@@ -114,7 +114,7 @@ void MinimalTxRxThread::initializePipeline_()
     }
     else
     {
-        auto radeRxStep = new RADEReceiveStep(rade_, farganState_, radeText_, +[](RADEReceiveStep* step) FREEDV_NONBLOCKING { 
+        auto radeRxStep = new RADEReceiveStep(rade_, speechDec_, radeText_, +[](RADEReceiveStep* step) FREEDV_NONBLOCKING { 
             MinimalTxRxThread* thisObj = (MinimalTxRxThread*)step->getStateObj();
             thisObj->snr_.store(step->getSnr(), std::memory_order_release);
             thisObj->sync_.store(step->getSync(), std::memory_order_release); 

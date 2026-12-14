@@ -2,8 +2,9 @@
 // state those steps own: buffered input samples, partially collected
 // features and queued EOO (end-of-over) samples.
 //
-// The RADE, LPCNet and FARGAN state objects are owned by the caller and
-// passed in, so reset() can't (and shouldn't) reset them. The tests are built
+// The RADE state and the speech encoder and decoder (LPCNet, FARGAN) are
+// owned by the caller and passed in, so reset() can't (and shouldn't) reset
+// them. The tests are built
 // so those objects are untouched where outputs are compared bit-exactly:
 // samples that stay buffered inside the step (fewer than one frame) never
 // reach RADE/LPCNet, so after reset() the step must behave exactly like a
@@ -20,6 +21,10 @@
 #include "PipelineTestCommon.h"
 #include "rade_text.h"
 
+#ifndef M_PI // not defined by every C library (e.g. on Windows)
+#define M_PI 3.14159265358979323846
+#endif
+
 // Unit-test hooks read by the RADE steps; empty disables feature dumps.
 std::string utTxFeatureFile;
 std::string utRxFeatureFile;
@@ -31,35 +36,33 @@ namespace {
 struct RadeSession
 {
     struct rade* dv = nullptr;
-    LPCNetEncState* encState = nullptr;
-    FARGANState fargan;
+    rade_speech_enc* speechEnc = nullptr;
+    rade_speech_dec* speechDec = nullptr;
 
     RadeSession()
     {
         char modelFile[1] = {0};
         dv = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
         assert(dv != nullptr);
-        encState = lpcnet_encoder_create();
-        assert(encState != nullptr);
-
-        float zeros[320] = {0};
-        float inFeatures[5 * NB_TOTAL_FEATURES] = {0};
-        fargan_init(&fargan);
-        fargan_cont(&fargan, zeros, inFeatures);
+        speechEnc = rade_speech_enc_open();
+        assert(speechEnc != nullptr);
+        speechDec = rade_speech_dec_open();
+        assert(speechDec != nullptr);
     }
 
     ~RadeSession()
     {
-        lpcnet_encoder_destroy(encState);
+        rade_speech_dec_close(speechDec);
+        rade_speech_enc_close(speechEnc);
         rade_close(dv);
     }
 
-    RADETransmitStep* makeTx() { return new RADETransmitStep(dv, encState); }
+    RADETransmitStep* makeTx() { return new RADETransmitStep(dv, speechEnc); }
 
     RADEReceiveStep* makeRx()
     {
         return new RADEReceiveStep(
-            dv, &fargan, nullptr,
+            dv, speechDec, nullptr,
             +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
             +[]() FREEDV_NONBLOCKING { return 0.0f; });
     }
@@ -143,7 +146,7 @@ bool txResetDiscardsBufferedSamples()
 
     // Less than one LPCNet frame: stays in the step's input FIFO and never
     // reaches the encoder.
-    std::vector<short> partial(LPCNET_FRAME_SIZE / 2, 20000);
+    std::vector<short> partial(RADE_SPEECH_FRAME_SAMPLES / 2, 20000);
     int numOut = -1;
     step->execute(partial.data(), partial.size(), &numOut);
     bool result = numOut == 0;
@@ -168,7 +171,7 @@ bool txResetDiscardsPartialFeatures()
 
     // A few whole frames: features are collected but not yet enough for a
     // RADE modem frame, so nothing is output.
-    std::vector<short> frames(LPCNET_FRAME_SIZE * 3, 1000);
+    std::vector<short> frames(RADE_SPEECH_FRAME_SAMPLES * 3, 1000);
     int numOut = -1;
     step->execute(frames.data(), frames.size(), &numOut);
     bool result = numOut == 0;
@@ -324,7 +327,7 @@ bool rxAppliesFrequencyOffset()
     // further off than that is rejected as a false sync, and gives nothing.)
     RadeSession session;
     std::unique_ptr<RADEReceiveStep> step(new RADEReceiveStep(
-        session.dv, &session.fargan, nullptr,
+        session.dv, session.speechDec, nullptr,
         +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
         +[]() FREEDV_NONBLOCKING { return 20.0f; }));
     auto out = run(*step, modem);
@@ -347,7 +350,7 @@ bool rxTextWithoutCallsignTextState()
 
     std::vector<short> modem;
     {
-        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.encState, txText));
+        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.speechEnc, txText));
         modem = run(*tx, makeSpeechLike(RADE_SPEECH_SAMPLE_RATE, 10.0f));
         tx->restartVocoder();
         int drained = -1;
@@ -369,7 +372,7 @@ bool rxTextWithoutCallsignTextState()
     {
         RadeSession textSession;
         std::unique_ptr<RADEReceiveStep> textRx(new RADEReceiveStep(
-            textSession.dv, &textSession.fargan, rxText,
+            textSession.dv, textSession.speechDec, rxText,
             +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
             +[]() FREEDV_NONBLOCKING { return 0.0f; }));
         run(*textRx, modem);
@@ -417,7 +420,7 @@ bool rxResetDiscardsTextPosition()
         }, &got);
         RadeSession rxSession;
         std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
-            rxSession.dv, &rxSession.fargan, rxText,
+            rxSession.dv, rxSession.speechDec, rxText,
             +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
             +[]() FREEDV_NONBLOCKING { return 0.0f; }));
         for (int i = 0; i < CODEWORD_SYMS - 1; i++) rade_text_rx_symbol(rxText, syms[i]);
@@ -462,7 +465,7 @@ bool rxResetMidStreamKeepsTextDecoding()
 
     std::vector<short> modem;
     {
-        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.encState, txText));
+        std::unique_ptr<RADETransmitStep> tx(new RADETransmitStep(session.dv, session.speechEnc, txText));
         modem = run(*tx, makeSpeechLike(RADE_SPEECH_SAMPLE_RATE, 20.0f));
         tx->restartVocoder();
         int drained = -1;
@@ -490,7 +493,7 @@ bool rxResetMidStreamKeepsTextDecoding()
 
     RadeSession rxSession;
     std::unique_ptr<RADEReceiveStep> rx(new RADEReceiveStep(
-        rxSession.dv, &rxSession.fargan, rxText,
+        rxSession.dv, rxSession.speechDec, rxText,
         +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
         +[]() FREEDV_NONBLOCKING { return 0.0f; }));
 
