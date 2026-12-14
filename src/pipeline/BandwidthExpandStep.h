@@ -41,15 +41,7 @@
 
 #include <memory>
 
-// TBD - need to wrap in "extern C" to avoid linker errors
-extern "C" 
-{
-    #include "fargan_config.h"
-    #include "../silk/structs.h"
-    #include "osce_features.h"
-    #include "osce_structs.h"
-    #include "osce.h"
-}
+#include "rade_speech.h"
 
 class BandwidthExpandStep : public IPipelineStep
 {
@@ -63,15 +55,11 @@ public:
     virtual void reset() FREEDV_NONBLOCKING override;
     
 private:
-    silk_OSCE_BWE_struct *osceBWE_;
-    OSCEModel *osce_;
-    int arch_;
+    rade_bwe* bwe_;
     
     GenericFIFO<short> inputSampleFifo_;
     std::unique_ptr<short[]> outputSamples_;
     std::unique_ptr<short[]> tmpInput_;
-
-    void resetImpl_() FREEDV_NONBLOCKING;
 };
 
 

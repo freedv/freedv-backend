@@ -67,13 +67,8 @@
 
 #include <cmath>
 
-extern "C"
-{
-#include "fargan.h"
-#include "lpcnet.h"
-#include "fargan_config.h"
-}
 #include "rade_api.h"
+#include "rade_speech.h"
 
 #include "MinimalTxRxThread.h"
 #include "MinimalRealTimeHelper.h"
@@ -165,8 +160,8 @@ static bool runPipeline(
     int speechRate,
     int modemRate,
     struct rade*      rade,
-    LPCNetEncState*   encState,
-    FARGANState*      fargan,
+    rade_speech_enc*  speechEnc,
+    rade_speech_dec*  speechDec,
     rade_text_t       radeText,
     std::vector<short>& rxSpeech)
 {
@@ -199,13 +194,13 @@ static bool runPipeline(
     auto txHelper = std::make_shared<MinimalRealtimeHelper>();
     auto txThread  = std::make_unique<MinimalTxRxThread>(
         true, speechRate, modemRate,
-        txHelper, rade, encState, fargan, radeText, &cbData);
+        txHelper, rade, speechEnc, speechDec, radeText, &cbData);
 
     // Create RX thread (modemRate in → speechRate out)
     auto rxHelper = std::make_shared<MinimalRealtimeHelper>();
     auto rxThread  = std::make_unique<MinimalTxRxThread>(
         false, modemRate, speechRate,
-        rxHelper, rade, encState, fargan, radeText, &cbData);
+        rxHelper, rade, speechEnc, speechDec, radeText, &cbData);
 
     // Start both threads and let them initialise
     txThread->start(); rxThread->start();
@@ -462,22 +457,17 @@ int main()
         log_info("TX features: %s", txFeatPath);
         log_info("RX features: %s", rxFeatPath);
 
-        // Fresh RADE / LPCNet / FARGAN state per test to avoid any
+        // Fresh RADE / speech encoder / speech decoder state per test to avoid any
         // carry-over between configurations.
         char modelFile[1] = {0};
         struct rade* rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER);
         assert(rade != nullptr);
 
-        LPCNetEncState* encState = lpcnet_encoder_create();
-        assert(encState != nullptr);
+        rade_speech_enc* speechEnc = rade_speech_enc_open();
+        assert(speechEnc != nullptr);
 
-        FARGANState fargan;
-        {
-            float zeros[320]                         = {0};
-            float in_features[5 * NB_TOTAL_FEATURES] = {0};
-            fargan_init(&fargan);
-            fargan_cont(&fargan, zeros, in_features);
-        }
+        rade_speech_dec* speechDec = rade_speech_dec_open();
+        assert(speechDec != nullptr);
 
         rade_text_t radeText = rade_text_create();
         assert(radeText != nullptr);
@@ -500,13 +490,14 @@ int main()
         // Run the full TX → RX pipeline
         std::vector<short> rxSpeech;
         bool pipelineOk = runPipeline(wavAudio16k, speechRate, modemRate,
-                                      rade, encState, &fargan, radeText, rxSpeech);
+                                      rade, speechEnc, speechDec, radeText, rxSpeech);
 
         // Tear down per-iteration RADE state now that threads are stopped
         // (feature files are fully written at this point)
         rade_text_destroy(radeText);
         rade_close(rade);
-        lpcnet_encoder_destroy(encState);
+        rade_speech_dec_close(speechDec);
+        rade_speech_enc_close(speechEnc);
         delete[] eooSyms;
 
         // The received speech must be about as long as what was sent, and
