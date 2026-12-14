@@ -68,7 +68,7 @@ Built on its own, the backend has install rules (`cmake --install`, or `make ins
 
 * The libraries: `libfdv_audio_pipeline`, `libfdv_reporting`, `libfdv_util` and `libfdv_os_wrapper`. Static by default; pass `-DFREEDV_BACKEND_SHARED=1` (or `-DBUILD_SHARED_LIBS=1`) for shared libraries, versioned `2.0.0` with soname `libfdv_*.so.2`.
 * Their headers, under `include/freedv-backend`, laid out as in `src/`.
-* A CMake package: `find_package(freedv-backend 2)`, giving the targets `FreeDVBackend::fdv_audio_pipeline`, `FreeDVBackend::fdv_reporting`, `FreeDVBackend::fdv_util` and `FreeDVBackend::fdv_os_wrapper`, which bring their include directories, dependencies and the compile definitions their headers depend on.
+* A CMake package: `find_package(freedv-backend 2)`, giving the targets `FreeDVBackend::fdv_audio_pipeline`, `FreeDVBackend::fdv_reporting`, `FreeDVBackend::fdv_util` and `FreeDVBackend::fdv_os_wrapper`, which bring their include directories, dependencies and the compile definitions their headers depend on. A project that includes the backend's source instead (`add_subdirectory()` or `FetchContent`) has the same `FreeDVBackend::` names, plus `FreeDVBackend::rnnoise`, `FreeDVBackend::samplerate` and `rade::rade` for the dependencies.
 * A pkg-config file, `freedv-backend.pc`, with the same.
 * The license texts (`LICENSE`, `LICENSES/`).
 

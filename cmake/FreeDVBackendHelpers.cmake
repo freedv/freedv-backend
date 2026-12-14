@@ -121,4 +121,8 @@ function(freedv_backend_library_properties TARGET)
         WINDOWS_EXPORT_ALL_SYMBOLS ON)
     target_compile_options(${TARGET} PRIVATE ${WARNINGS_AS_ERRORS_FLAGS})
     set_property(GLOBAL APPEND PROPERTY FREEDV_BACKEND_LIBRARIES ${TARGET})
+
+    # The name an installed backend has it under (find_package(freedv-backend)),
+    # so a project including the backend's source can use the same names.
+    add_library(FreeDVBackend::${TARGET} ALIAS ${TARGET})
 endfunction()
