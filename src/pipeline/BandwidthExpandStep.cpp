@@ -37,13 +37,14 @@
 
 #include "BandwidthExpandStep.h"
 
-#define INPUT_SAMPLE_RATE 16000
-#define OUTPUT_SAMPLE_RATE 48000
-#define BWE_FRAME_SIZE 320
+#include <cassert>
+
+#define INPUT_SAMPLE_RATE RADE_BWE_INPUT_SAMPLE_RATE
+#define OUTPUT_SAMPLE_RATE RADE_BWE_OUTPUT_SAMPLE_RATE
+#define BWE_FRAME_SIZE RADE_BWE_MAX_FRAME_SAMPLES
 
 BandwidthExpandStep::BandwidthExpandStep()
-    : osceBWE_(nullptr)
-    , osce_(nullptr)
+    : bwe_(nullptr)
     , inputSampleFifo_(INPUT_SAMPLE_RATE / 2)
 {
     // Pre-allocate buffers so we don't have to do so during real-time operation.
@@ -52,25 +53,16 @@ BandwidthExpandStep::BandwidthExpandStep()
 
     tmpInput_ = std::make_unique<short[]>(BWE_FRAME_SIZE);
     assert(tmpInput_ != nullptr);
-    
-    osceBWE_ = new silk_OSCE_BWE_struct();
-    assert(osceBWE_ != nullptr);
-    memset(osceBWE_, 0, sizeof(silk_OSCE_BWE_struct));
-    
-    osce_ = new OSCEModel();
-    assert(osce_ != nullptr);
-    memset(osce_, 0, sizeof(OSCEModel));
-    
-    arch_ = opus_select_arch();
-    
-    // Make sure OSCE data is initialized.
-    resetImpl_();
+
+    // NULL only if out of memory or librade was built without Opus's OSCE,
+    // and the rade_c build here always enables it.
+    bwe_ = rade_bwe_open();
+    assert(bwe_ != nullptr);
 }
 
 BandwidthExpandStep::~BandwidthExpandStep()
 {
-    delete osceBWE_;
-    delete osce_;
+    rade_bwe_close(bwe_);
 }
 
 int BandwidthExpandStep::getInputSampleRate() const FREEDV_NONBLOCKING
@@ -110,7 +102,7 @@ short* BandwidthExpandStep::execute(short* inputSamples, int numInputSamples, in
             inputSampleFifo_.read(tmpInput, BWE_FRAME_SIZE);
 
             // Run BBWENet. Expects BWE_FRAME_SIZE * 3 buffer for output.
-            osce_bwe(osce_, osceBWE_, tmpOutput, tmpInput, BWE_FRAME_SIZE, arch_);
+            rade_bwe_process(bwe_, tmpInput, BWE_FRAME_SIZE, tmpOutput);
 
             tmpOutput += outputPerFrame;
             *numOutputSamples += outputPerFrame;
@@ -122,13 +114,6 @@ short* BandwidthExpandStep::execute(short* inputSamples, int numInputSamples, in
 
 void BandwidthExpandStep::reset() FREEDV_NONBLOCKING
 {
-    resetImpl_();
-}
-
-void BandwidthExpandStep::resetImpl_() FREEDV_NONBLOCKING
-{
     inputSampleFifo_.reset();
-    
-    osce_load_models(osce_, nullptr, arch_);
-    osce_bwe_reset(osceBWE_);
+    rade_bwe_reset(bwe_);
 }

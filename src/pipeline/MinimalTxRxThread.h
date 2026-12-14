@@ -42,25 +42,14 @@
 #include <condition_variable>
 #include <atomic>
 
-extern "C"
-{
-    #include "fargan_config.h"
-}
-
 #include "../pipeline/AudioPipeline.h"
 #include "../util/IRealtimeHelper.h"
 #include "../util/Semaphore.h"
 #include "rade_api.h"
+#include "rade_speech.h"
 #include "../pipeline/paCallbackData.h"
 #include "../pipeline/rade_text.h"
 #include "../pipeline/RADETransmitStep.h"
-
-// TBD - need to wrap in "extern C" to avoid linker errors
-extern "C"
-{
-    #include "fargan.h"
-    #include "lpcnet.h"
-}
 
 //#define ENABLE_PROCESSING_STATS
 
@@ -70,10 +59,10 @@ extern "C"
 class MinimalTxRxThread
 {
 public:
-    MinimalTxRxThread(bool tx, int inputSampleRate, int outputSampleRate, std::shared_ptr<IRealtimeHelper> helper, struct rade* rade, LPCNetEncState* encState, FARGANState* farganState, rade_text_t radeText, paCallBackData* cbData) 
+    MinimalTxRxThread(bool tx, int inputSampleRate, int outputSampleRate, std::shared_ptr<IRealtimeHelper> helper, struct rade* rade, rade_speech_enc* speechEnc, rade_speech_dec* speechDec, rade_text_t radeText, paCallBackData* cbData) 
         : rade_(rade)
-        , encState_(encState)
-        , farganState_(farganState)
+        , speechEnc_(speechEnc)
+        , speechDec_(speechDec)
         , cbData_(cbData)
         , m_tx(tx)
         , m_run(1)
@@ -141,8 +130,8 @@ public:
 
 private:
     struct rade* rade_;
-    LPCNetEncState* encState_;
-    FARGANState* farganState_;
+    rade_speech_enc* speechEnc_;
+    rade_speech_dec* speechDec_;
     paCallBackData* cbData_;
     bool  m_tx;
     std::atomic<bool>  m_run;

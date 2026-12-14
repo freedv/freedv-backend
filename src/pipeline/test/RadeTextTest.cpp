@@ -69,16 +69,12 @@ void addNoise(short* ptr, int size)
 int main()
 {
     struct rade* rade;
-    LPCNetEncState *encState;
-    FARGANState fargan;
 
-    // Initialize FARGAN
-    float zeros[320] = {0};
-    float in_features[5*NB_TOTAL_FEATURES] = {0};
-    fargan_init(&fargan);
-    fargan_cont(&fargan, zeros, in_features);
-    encState = lpcnet_encoder_create();
-    assert(encState != nullptr);
+    // Initialize the speech encoder and decoder
+    rade_speech_enc* speechEnc = rade_speech_enc_open();
+    assert(speechEnc != nullptr);
+    rade_speech_dec* speechDec = rade_speech_dec_open();
+    assert(speechDec != nullptr);
 
     // Initialize RADE
     char modelFile[1];
@@ -99,10 +95,10 @@ int main()
 
     // Initialize RADE steps
     RADEReceiveStep* recvStep = new RADEReceiveStep(
-        rade, &fargan, txt, +[](RADEReceiveStep*) FREEDV_NONBLOCKING { },
+        rade, speechDec, txt, +[](RADEReceiveStep*) FREEDV_NONBLOCKING { },
         +[]() FREEDV_NONBLOCKING { return 0.0f; /* no freq shift */ });
     assert(recvStep != nullptr);
-    RADETransmitStep* txStep = new RADETransmitStep(rade, encState);
+    RADETransmitStep* txStep = new RADETransmitStep(rade, speechEnc);
     assert(txStep != nullptr);
 
     // "Transmit" ~1 second of audio (including EOO) and immediately receive it.
@@ -138,7 +134,8 @@ int main()
     rade_finalize();
 
     rade_text_destroy(txt);
-    lpcnet_encoder_destroy(encState);
+    rade_speech_dec_close(speechDec);
+    rade_speech_enc_close(speechEnc);
 
     return testPassed ? 0 : 1;
 }
