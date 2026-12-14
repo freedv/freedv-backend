@@ -40,28 +40,18 @@
 #include <atomic>
 #include <memory>
 
-extern "C"
-{
-    #include "fargan_config.h"
-    #include "rade_api.h"
-}
+#include "rade_api.h"
+#include "rade_speech.h"
 
 #include "IPipelineStep.h"
 #include "RADEFeatureExpander.h"
 #include "../util/GenericFIFO.h"
 #include "../util/Semaphore.h"
 
-// TBD - need to wrap in "extern C" to avoid linker errors
-extern "C"
-{
-    #include "fargan.h"
-    #include "lpcnet.h"
-}
-
 class RADETransmitStep : public IPipelineStep
 {
 public:
-    RADETransmitStep(struct rade* dv, LPCNetEncState* encState);
+    RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc);
     virtual ~RADETransmitStep();
     
     virtual int getInputSampleRate() const FREEDV_NONBLOCKING override;
@@ -86,12 +76,11 @@ public:
 
 private:
     struct rade* dv_;
-    LPCNetEncState* encState_;
+    rade_speech_enc* speechEnc_;
     GenericFIFO<short> inputSampleFifo_;
     PreAllocatedFIFO<short, RADE_MODEM_SAMPLE_RATE> outputSampleFifo_;
     float* featureList_;
     int featureListIdx_;
-    int arch_;
 
     std::unique_ptr<RADEFeatureExpander> featureExpander_;
     std::atomic<bool> narrowbandInput_;

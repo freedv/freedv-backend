@@ -47,18 +47,9 @@
 
 #include "../os/os_interface.h"
 
-extern "C" 
-{
-    #include "fargan_config.h"
-    #include "../silk/structs.h"
-    #include "osce_features.h"
-    #include "osce_structs.h"
-    #include "osce.h"
-}
-
 using namespace std::chrono_literals;
 
-#define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / LPCNET_FRAME_SIZE) * rade_n_features_in_out(dv_))
+#define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / RADE_SPEECH_FRAME_SAMPLES) * rade_n_features_in_out(dv_))
 
 const int RADE_SCALING_FACTOR = 16383;
 
@@ -85,10 +76,10 @@ int RADETransmitStep::EooLengthInSamples(struct rade* dv) FREEDV_NONBLOCKING
     FREEDV_END_VERIFIED_SAFE
 }
 
-RADETransmitStep::RADETransmitStep(struct rade* dv, LPCNetEncState* encState)
+RADETransmitStep::RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc)
     : dv_(dv)
-    , encState_(encState)
-    , inputSampleFifo_(LPCNET_FRAME_SIZE + 1)
+    , speechEnc_(speechEnc)
+    , inputSampleFifo_(RADE_SPEECH_FRAME_SAMPLES + 1)
     , featureList_(nullptr)
     , featureListIdx_(0)
     , narrowbandInput_(false)
@@ -132,8 +123,6 @@ RADETransmitStep::RADETransmitStep(struct rade* dv, LPCNetEncState* encState)
 
     featureList_ = new float[rade_n_features_in_out(dv_)];
     assert(featureList_ != nullptr);
-
-    arch_ = opus_select_arch();
 
     featureExpander_ = std::make_unique<RADEFeatureExpander>();
     assert(featureExpander_ != nullptr);
@@ -204,13 +193,13 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
         }
         else
         {
-            short pcm[LPCNET_FRAME_SIZE];
-            float features[NB_TOTAL_FEATURES];
+            short pcm[RADE_SPEECH_FRAME_SAMPLES];
+            float features[RADE_SPEECH_NB_FEATURES];
 
             // Feature extraction
-            inputSampleFifo_.read(pcm, LPCNET_FRAME_SIZE);
+            inputSampleFifo_.read(pcm, RADE_SPEECH_FRAME_SAMPLES);
             FREEDV_BEGIN_VERIFIED_SAFE
-            lpcnet_compute_single_frame_features(encState_, pcm, features, arch_);
+            rade_speech_enc_frame(speechEnc_, pcm, features);
             FREEDV_END_VERIFIED_SAFE
 
             if (narrowbandInput_.load(std::memory_order_acquire))
@@ -229,14 +218,14 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
             
             if (featuresFile_)
             {
-                utFeatures_->write(features, NB_TOTAL_FEATURES);
+                utFeatures_->write(features, RADE_SPEECH_NB_FEATURES);
                 if (utFeatures_->numUsed() > (0.75 * utFeatures_->capacity()))
                 {
                     featuresAvailableSem_.signal();
                 }
             }
             
-            for (int index = 0; index < NB_TOTAL_FEATURES; index++)
+            for (int index = 0; index < RADE_SPEECH_NB_FEATURES; index++)
             {
                 featureList_[featureListIdx_++] = features[index];
                 if (featureListIdx_ == numRequiredFeaturesForRADE)
