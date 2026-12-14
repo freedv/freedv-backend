@@ -5,7 +5,8 @@ the BSD 2-Clause License in [LICENSE](../LICENSE). The exceptions:
 
 | Files | License | Text |
 |-------|---------|------|
-| `src/util` files whose headers say so (they came from freedv-gui, where `src/util` remained under the LGPL when `src/os`, `src/pipeline` and `src/reporting` were relicensed under the BSD license in freedv-gui#1255) | LGPL-2.1-only | [LGPL-2.1.txt](LGPL-2.1.txt) |
+| `src/util/Win32COMPointer.h` ([Kenny Kerr's COM smart pointer](https://learn.microsoft.com/en-us/archive/msdn-magazine/2015/february/windows-with-c-com-smart-pointers-revisited), modified) | LGPL-2.1-only, as its header says | [LGPL-2.1.txt](LGPL-2.1.txt) |
+| `src/util/ulog_logger.h`, `src/util/websocketpp_config.h` (derived from websocketpp's basic logger and `core_client` config) | BSD 2-Clause, with websocketpp's BSD-3-Clause for the parts derived from it | [websocketpp.txt](websocketpp.txt) |
 | `src/3rdparty/websocketpp` ([websocketpp](https://github.com/zaphoyd/websocketpp) 0.8.2, with `cmake/patches/websocketpp-0.8.2-cpp20.patch` applied), including the base64, SHA-1, MD5 and UTF-8 validation code it bundles | BSD-3-Clause; the code it bundles under the permissive licenses given with it | [websocketpp.txt](websocketpp.txt) |
 | `src/3rdparty/yyjson` ([yyjson](https://github.com/ibireme/yyjson) 0.12.0) | MIT | [yyjson.txt](yyjson.txt) |
 | `src/util/logging/ulog.c`, `src/util/logging/ulog.h` ([microlog](https://github.com/an-dr/microlog) 6.0.0, modified) | MIT | [microlog.txt](microlog.txt) |

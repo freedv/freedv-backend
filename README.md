@@ -105,7 +105,7 @@ The networking tests (`util_TcpConnectionHandlerTest`, `util_UdpHandlerTest`, `u
 
 ## License
 
-The backend is licensed under the BSD 2-Clause License, except for some files in `src/util` (LGPL 2.1) and third-party code: see [LICENSES/README.md](LICENSES/README.md).
+The backend is licensed under the BSD 2-Clause License, except for third-party code, which keeps its own license: see [LICENSES/README.md](LICENSES/README.md).
 
 ## Getting Support
 
