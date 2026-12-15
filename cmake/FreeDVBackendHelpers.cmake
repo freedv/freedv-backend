@@ -64,10 +64,12 @@ endfunction()
 # freedv_backend_dependency_flags(<var> <flags>)
 #
 # <flags> less what instruments this build for testing (sanitizers,
-# coverage), which the dependencies have never been built with: those have
-# their own reports to give and would only add noise, or failures, here.
+# coverage) or profile-guided optimization (-fprofile-*, and
+# -ftemporal-profile, which clang rejects without -fprofile-generate), which
+# the dependencies have never been built with: those have their own reports
+# to give and would only add noise, or failures, here.
 function(freedv_backend_dependency_flags VAR FLAGS)
-    string(REGEX REPLACE "(^| )(-f(no-)?sanitize[^ ]*|--coverage|-fprofile-[^ ]*|-fcoverage-[^ ]*)" "" _flags "${FLAGS}")
+    string(REGEX REPLACE "(^| )(-f(no-)?sanitize[^ ]*|--coverage|-f(cs-)?profile-[^ ]*|-ftemporal-profile|-fcoverage-[^ ]*)" "" _flags "${FLAGS}")
     string(STRIP "${_flags}" _flags)
     set(${VAR} "${_flags}" PARENT_SCOPE)
 endfunction()
