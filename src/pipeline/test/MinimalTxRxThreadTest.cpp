@@ -82,17 +82,11 @@
 #include "SpeechSample.h"
 
 // ---------------------------------------------------------------------------
-// Globals required by MinimalTxRxThread
+// Globals shared with MinimalTxRxThread and the RADE steps (the latter two
+// unit-test hooks): see pipeline_globals.h.
 // ---------------------------------------------------------------------------
-std::atomic<bool> g_tx(false);
-std::atomic<bool> endingTx(false);
+#include "pipeline_globals.h"
 extern std::atomic<bool> g_eoo_enqueued; // defined in MinimalTxRxThread.cpp
-
-// ---------------------------------------------------------------------------
-// Globals required by RADETransmitStep and RADEReceiveStep (unit-test hooks)
-// ---------------------------------------------------------------------------
-std::string utTxFeatureFile;
-std::string utRxFeatureFile;
 
 // ---------------------------------------------------------------------------
 // Run loss.py on the two feature files.

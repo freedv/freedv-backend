@@ -55,7 +55,7 @@ using namespace std::chrono_literals;
 
 #if !defined(DISABLE_UNIT_TEST)
 #include <string>
-extern std::string utRxFeatureFile;
+#include "pipeline_globals.h"
 #endif // !defined(DISABLE_UNIT_TEST)
 
 #define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / RADE_SPEECH_FRAME_SAMPLES) * rade_n_features_in_out(dv_))

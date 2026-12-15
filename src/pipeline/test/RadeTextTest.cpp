@@ -42,8 +42,7 @@
 #include "../../util/logging/ulog.h"
 
 bool testPassed = false;
-std::string utRxFeatureFile;
-std::string utTxFeatureFile;
+#include "pipeline_globals.h"
 
 std::default_random_engine generator;
 std::uniform_real_distribution<double> distribution(-0.789, 0.789);

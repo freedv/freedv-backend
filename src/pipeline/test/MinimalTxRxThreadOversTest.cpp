@@ -29,12 +29,8 @@
 
 using namespace std::chrono_literals;
 
-std::atomic<bool> g_tx(false);
-std::atomic<bool> endingTx(false);
+#include "pipeline_globals.h"
 extern std::atomic<bool> g_eoo_enqueued; // defined in MinimalTxRxThread.cpp
-
-std::string utTxFeatureFile;
-std::string utRxFeatureFile;
 
 namespace {
 

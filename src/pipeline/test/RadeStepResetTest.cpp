@@ -25,9 +25,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-// Unit-test hooks read by the RADE steps; empty disables feature dumps.
-std::string utTxFeatureFile;
-std::string utRxFeatureFile;
+// Unit-test hooks read by the RADE steps (empty disables feature dumps).
+#include "pipeline_globals.h"
 
 namespace {
 
