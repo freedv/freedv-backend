@@ -6,16 +6,19 @@ else()
     set(OS_WRAP_FILES osx_stubs.cpp)
 endif()
 
-add_library(fdv_os_wrapper STATIC
+add_library(fdv_os_wrapper ${FREEDV_BACKEND_LIBRARY_TYPE}
     ${OS_WRAP_FILES}
 )
+freedv_backend_library_properties(fdv_os_wrapper)
 
 if(APPLE)
 target_link_libraries(fdv_os_wrapper "-framework AppKit -framework CoreGraphics -framework CoreFoundation -framework AVFoundation")
 endif(APPLE)
 
-target_compile_options(fdv_os_wrapper PRIVATE ${WARNINGS_AS_ERRORS_FLAGS})
-target_include_directories(fdv_os_wrapper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+# Included as "os/os_interface.h".
+target_include_directories(fdv_os_wrapper PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/freedv-backend>)
 
 if(BUILD_BACKEND_UNITTESTS)
     add_executable(OsInterfaceTest test/OsInterfaceTest.cpp)

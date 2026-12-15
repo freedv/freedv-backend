@@ -13,8 +13,7 @@
 #include "PipelineTestCommon.h"
 #include "SpeechSample.h"
 
-std::string utTxFeatureFile;
-std::string utRxFeatureFile;
+#include "pipeline_globals.h"
 
 namespace {
 

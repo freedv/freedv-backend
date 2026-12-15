@@ -1,4 +1,4 @@
-add_library(fdv_reporting STATIC
+add_library(fdv_reporting ${FREEDV_BACKEND_LIBRARY_TYPE}
     pskreporter.cpp
     pskreporter.h
     FreeDVReporter.cpp
@@ -8,14 +8,16 @@ add_library(fdv_reporting STATIC
     UdpReporter.cpp
     UdpReporter.h
 )
+freedv_backend_library_properties(fdv_reporting)
 
-target_compile_options(fdv_reporting PRIVATE ${WARNINGS_AS_ERRORS_FLAGS})
-target_link_libraries(fdv_reporting PRIVATE yyjson)
-target_include_directories(fdv_reporting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# Included as e.g. "FreeDVReporter.h".
+target_include_directories(fdv_reporting PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/freedv-backend/reporting>)
 
-if(NOT DISABLE_TLS_SUPPORT)
-    target_compile_definitions(fdv_reporting PRIVATE ENABLE_TLS_SUPPORT)
-endif(NOT DISABLE_TLS_SUPPORT)
+# (FreeDVReporter.h includes yyjson's header and util's; ENABLE_TLS_SUPPORT
+# comes with fdv_util.)
+target_link_libraries(fdv_reporting PUBLIC ${FREEDV_BACKEND_YYJSON} fdv_util fdv_os_wrapper)
 
 if(BUILD_BACKEND_UNITTESTS)
 macro(DefineUnitTest utName)

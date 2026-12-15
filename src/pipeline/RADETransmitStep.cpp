@@ -61,7 +61,7 @@ const int NUM_SAMPLES_SILENCE = 200 * RADE_MODEM_SAMPLE_RATE / 1000;
 
 #if !defined(DISABLE_UNIT_TEST)
 #include <string>
-extern std::string utTxFeatureFile;
+#include "pipeline_globals.h"
 #endif // !defined(DISABLE_UNIT_TEST)
 
 int RADETransmitStep::eooLengthInSamples() const FREEDV_NONBLOCKING

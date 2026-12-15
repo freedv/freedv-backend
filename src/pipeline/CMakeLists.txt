@@ -1,4 +1,4 @@
-add_library(fdv_audio_pipeline STATIC
+add_library(fdv_audio_pipeline ${FREEDV_BACKEND_LIBRARY_TYPE}
     AudioPipeline.cpp
     BandwidthExpandStep.cpp
     EitherOrStep.cpp
@@ -20,25 +20,38 @@ add_library(fdv_audio_pipeline STATIC
     rade_bwe_data.c
     ldpc_encode.cpp
     ldpc_decode.cpp
+    pipeline_tx_globals.cpp
+    pipeline_ut_globals.cpp
 )
+freedv_backend_library_properties(fdv_audio_pipeline)
 
-add_dependencies(fdv_audio_pipeline rade)
-target_compile_options(fdv_audio_pipeline PRIVATE ${WARNINGS_AS_ERRORS_FLAGS})
-target_link_libraries(fdv_audio_pipeline PRIVATE ${LIBEBUR128} rnnoise fdv_os_wrapper samplerate fdv_util)
-target_link_libraries(fdv_audio_pipeline INTERFACE rade rnnoise)
-target_include_directories(fdv_audio_pipeline PRIVATE ${CODEC2_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
-target_include_directories(fdv_audio_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# Included as e.g. "RADETransmitStep.h". (Its headers include util's as
+# "../util/...", which works as installed too: see InstallFreeDVBackend.cmake.)
+target_include_directories(fdv_audio_pipeline PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/freedv-backend/pipeline>)
+target_include_directories(fdv_audio_pipeline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+# librade, RNNoise and libsamplerate are in this library's headers;
+# libebur128 only in its sources.
+target_link_libraries(fdv_audio_pipeline
+    PUBLIC rade::rade FreeDVBackend::rnnoise FreeDVBackend::samplerate fdv_util fdv_os_wrapper
+    PRIVATE FreeDVBackend::ebur128)
 
 if(BUILD_BACKEND_UNITTESTS)
-# Real speech from the RADE sources, for tests that need it (see
-# test/SpeechSample.h).
-ExternalProject_Get_Property(build_rade SOURCE_DIR)
-set(RADE_SPEECH_WAV "${SOURCE_DIR}/wav/all.wav")
+# Real speech, for the tests that need it (see test/SpeechSample.h): rade_c's
+# wav/all.wav unless FREEDV_BACKEND_TEST_SPEECH_WAV says otherwise. Without
+# it (an installed librade and no FREEDV_BACKEND_TEST_SPEECH_WAV), those
+# tests aren't built.
+set(RADE_SPEECH_WAV "${FREEDV_BACKEND_TEST_SPEECH_WAV}")
+if(NOT RADE_SPEECH_WAV)
+    message(STATUS "No FREEDV_BACKEND_TEST_SPEECH_WAV: skipping the tests that need speech")
+endif()
 
 macro(DefineUnitTest utName)
     add_executable(${utName} test/${utName}.cpp)
-    target_link_libraries(${utName} PRIVATE fdv_audio_pipeline fdv_util samplerate)
-    target_include_directories(${utName} PRIVATE ${CODEC2_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_BINARY_DIR}/..)
+    target_link_libraries(${utName} PRIVATE fdv_audio_pipeline fdv_util FreeDVBackend::samplerate)
+    target_include_directories(${utName} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
     add_test(NAME pipeline_${utName} COMMAND ${CMAKE_CURRENT_BINARY_DIR}/${utName})
     # Fail a hung test instead of letting it run until CI gives up.
@@ -56,8 +69,10 @@ DefineUnitTest(LevelAdjustTest)
 DefineUnitTest(ResampleTest)
 DefineUnitTest(TapTest)
 DefineUnitTest(BandwidthExpandStepTest)
+if(RADE_SPEECH_WAV)
 DefineUnitTest(RNNoiseStepTest)
 target_compile_definitions(RNNoiseStepTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
+endif(RADE_SPEECH_WAV)
 DefineUnitTest(PipelineResetTest)
 DefineUnitTest(LinkStepTest)
 DefineUnitTest(MuteStepTest)
@@ -68,19 +83,20 @@ DefineUnitTest(ldpc_decode)
 DefineUnitTest(ldpc_encode)
 
 DefineUnitTest(RadeTextTest)
-target_link_libraries(RadeTextTest PRIVATE rade samplerate)
+target_link_libraries(RadeTextTest PRIVATE rade::rade FreeDVBackend::samplerate)
 
 DefineUnitTest(RadeTextUnitTest)
 
 DefineUnitTest(RADEFeatureExpanderTest)
-target_link_libraries(RADEFeatureExpanderTest PRIVATE rade)
+target_link_libraries(RADEFeatureExpanderTest PRIVATE rade::rade)
 
 DefineUnitTest(RadeStepResetTest)
-target_link_libraries(RadeStepResetTest PRIVATE rade samplerate)
+target_link_libraries(RadeStepResetTest PRIVATE rade::rade FreeDVBackend::samplerate)
+if(RADE_SPEECH_WAV)
 DefineUnitTest(RadeLoopbackTest)
-target_link_libraries(RadeLoopbackTest PRIVATE rade samplerate)
+target_link_libraries(RadeLoopbackTest PRIVATE rade::rade FreeDVBackend::samplerate)
 target_compile_definitions(RadeLoopbackTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
-#endif(LINUX)
+endif(RADE_SPEECH_WAV)
 
 # ---------------------------------------------------------------------------
 # MinimalTxRxThreadTest – end-to-end TX→RX pipeline quality check via loss.py
@@ -130,14 +146,15 @@ if(NOT RADAE_PYTHON_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     endforeach()
 endif()
 
+if(RADE_SPEECH_WAV)
 DefineUnitTest(MinimalTxRxThreadOversTest)
-target_link_libraries(MinimalTxRxThreadOversTest PRIVATE rade samplerate)
+target_link_libraries(MinimalTxRxThreadOversTest PRIVATE rade::rade FreeDVBackend::samplerate)
 target_compile_definitions(MinimalTxRxThreadOversTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
 
 # Runs with or without Python; with it, radae's loss.py also scores the
 # received speech.
 DefineUnitTest(MinimalTxRxThreadTest)
-target_link_libraries(MinimalTxRxThreadTest PRIVATE rade samplerate)
+target_link_libraries(MinimalTxRxThreadTest PRIVATE rade::rade FreeDVBackend::samplerate)
 target_compile_definitions(MinimalTxRxThreadTest PRIVATE SPEECH_WAV_PATH="${RADE_SPEECH_WAV}")
 
 if(RADAE_PYTHON_EXECUTABLE)
@@ -146,10 +163,13 @@ if(RADAE_PYTHON_EXECUTABLE)
     # Populate Python RADE scripts. Only loss.py (which compares two feature
     # files) is used, so pin a known-good commit rather than tracking main,
     # where an unrelated change could break the test.
+    # RADAE_URL: a local radae checkout or archive, to run the test without
+    # downloading it.
+    set(RADAE_URL "https://github.com/drowe67/radae/archive/89220e28fcc25138c0e038849e653dba30ec2dd6.zip" CACHE STRING "radae checkout or archive for MinimalTxRxThreadTest's loss.py")
     include(ExternalProject)
     ExternalProject_Add(
         rade_python
-	URL https://github.com/drowe67/radae/archive/89220e28fcc25138c0e038849e653dba30ec2dd6.zip
+	URL ${RADAE_URL}
 	CONFIGURE_COMMAND ""
 	BUILD_COMMAND ""
 	INSTALL_COMMAND "")
@@ -166,5 +186,7 @@ endif()
 # Allow up to 1 hour: 42 rate combinations (RADE NN inference on CPU can be
 # significantly slower than real-time).
 set_tests_properties(pipeline_MinimalTxRxThreadTest PROPERTIES TIMEOUT 3600)
+
+endif(RADE_SPEECH_WAV)
 
 endif(BUILD_BACKEND_UNITTESTS)

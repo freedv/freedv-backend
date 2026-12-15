@@ -16,10 +16,12 @@ set(OPENSSLDIR "/etc/ssl")
 # defined when HAVE_ENDIAN_H is unset) -- but clang's shim doesn't define
 # be32toh()/htobe32()/etc. as functions, only as macros for non-Windows
 # byte orders, so the LibreSSL build fails with "undeclared function"
-# errors. Force the check to report false on Windows so LibreSSL uses its
-# own winsock2-based conversions instead.
+# errors. Make the check report false on Windows so LibreSSL uses its own
+# winsock2-based conversions instead. (A normal variable, which the check
+# takes as its answer: in the cache, it'd answer any other project's check
+# too.)
 if(WIN32)
-    set(HAVE_ENDIAN_H OFF CACHE BOOL "clang's portable endian.h shim isn't a real POSIX endian.h" FORCE)
+    set(HAVE_ENDIAN_H OFF)
 endif()
 
 include(FetchContent)
@@ -51,8 +53,7 @@ else()
     endif()
 endif()
 
-#target_include_directories(LibreSSL BEFORE PRIVATE ${LibreSSL_BINARY_DIR})
-include_directories(${libressl_SOURCE_DIR}/include)
+# (fdv_util adds ${libressl_SOURCE_DIR}/include to its include path.)
 
 # In sanitizer builds, keep UndefinedBehaviorSanitizer out of LibreSSL. It
 # deliberately relies on behaviour that's undefined by the letter of the

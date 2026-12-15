@@ -7,7 +7,7 @@
 #include "../../util/test/TestSocketCompat.h"
 
 #include "../UdpReporter.h"
-#include "../../3rdparty/yyjson/yyjson.h"
+#include "yyjson.h"
 
 namespace {
 
