@@ -1,5 +1,5 @@
 if(WIN32)
-    set(UTIL_WIN32_FILES logging/ulog_win32.c Win32COMObject.cpp)
+    set(UTIL_WIN32_FILES logging/ulog_win32.c)
 endif(WIN32)
 
 # (Used on every Unix bar macOS: see Semaphore.cpp.)
