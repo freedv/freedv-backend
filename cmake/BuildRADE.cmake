@@ -17,7 +17,7 @@
 # deliberately, re-running the tests. This is main with freedv/rade_c#42
 # merged: rade_speech.h (LPCNet analysis, FARGAN synthesis and bandwidth
 # expansion behind librade's API), API 2.5 (librade.so.2), and Opus 1.6.1.
-set(RADE_C_GIT_TAG 28d4483acf7e4926a198b55d4efe1727d1b8dec5)
+set(RADE_C_GIT_TAG aae32b90a8f24188bd64f94b04a4e13e54cc7383)
 
 set(RADE_C_URL "" CACHE STRING "Local rade_c checkout or tarball to build instead of downloading rade_c")
 set(RADE_C_URL_HASH "" CACHE STRING "Hash of the RADE_C_URL tarball, e.g. SHA256=...")
