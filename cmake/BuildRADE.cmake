@@ -35,7 +35,7 @@ endif()
 # deliberately, re-running the tests. This is main with freedv/rade_c#42
 # merged: rade_speech.h (LPCNet analysis, FARGAN synthesis and bandwidth
 # expansion behind librade's API), API 2.5 (librade.so.2), and Opus 1.6.1.
-set(RADE_C_GIT_TAG aae32b90a8f24188bd64f94b04a4e13e54cc7383)
+set(RADE_C_GIT_TAG v2.0.0)
 
 include(ExternalProject)
 ExternalProject_Add(build_rade
