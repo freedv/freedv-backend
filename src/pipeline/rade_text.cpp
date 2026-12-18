@@ -41,6 +41,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -314,9 +315,14 @@ typedef struct RadeTextImpl
     // received. block_index == 0 always marks the start of a (possibly new)
     // message cycle, since that's the only signal available that a fresh
     // pass through the transmitter's cycle has begun -- so it resets this
-    // state rather than merging with a previous, possibly stale, cycle.
+    // state rather than merging with a previous, possibly stale, cycle,
+    // except for blocks whose timing shows they belong with it (see
+    // rade_text_ingest_block_()).
     uint8_t rx_asm_chars[RADE_TEXT_MAX_BLOCKS][RADE_TEXT_CHARS_PER_BLOCK];
     bool rx_asm_received[RADE_TEXT_MAX_BLOCKS];
+    // rx_total_syms when each held block's last symbol arrived, or -1 when
+    // that isn't known (a block found by the rotation sweep).
+    int rx_asm_end_sym[RADE_TEXT_MAX_BLOCKS];
     int rx_asm_total_blocks; // -1 until a last_block-flagged block is seen
     bool rx_asm_delivered;   // whether this cycle's message has already fired the callback
 
@@ -388,6 +394,7 @@ typedef struct RadeTextImpl
         memset(inbound_pending_amps, 0, sizeof(float) * LDPC_TOTAL_SIZE_BITS);
         memset(rx_asm_chars, 0, sizeof(rx_asm_chars));
         memset(rx_asm_received, 0, sizeof(rx_asm_received));
+        std::fill(std::begin(rx_asm_end_sym), std::end(rx_asm_end_sym), -1);
     }
 
     RadeTextImpl(const RadeTextImpl& rhs)
@@ -423,6 +430,7 @@ typedef struct RadeTextImpl
         memcpy(inbound_pending_amps, rhs.inbound_pending_amps, sizeof(float) * LDPC_TOTAL_SIZE_BITS);
         memcpy(rx_asm_chars, rhs.rx_asm_chars, sizeof(rx_asm_chars));
         memcpy(rx_asm_received, rhs.rx_asm_received, sizeof(rx_asm_received));
+        memcpy(rx_asm_end_sym, rhs.rx_asm_end_sym, sizeof(rx_asm_end_sym));
 
         // The TX state is copied over again under rhs's txLock: rhs may be
         // streaming on its TX thread while this copy is made.
@@ -823,7 +831,10 @@ static bool rade_text_try_decode_block_(rade_text_impl_t *obj, float *window, Ra
 // RadeTextImpl) -- the only signal available that a new pass through the
 // transmitter's cycle has begun, since blocks may otherwise arrive out of
 // order when a receiver joins mid-cycle.
-static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFields &fields)
+//
+// endSym is rx_total_syms when the block's last symbol arrived, or -1 if
+// that isn't known.
+static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFields &fields, int endSym)
 {
     if (fields.blockIndex >= RADE_TEXT_MAX_BLOCKS)
     {
@@ -832,13 +843,65 @@ static void rade_text_ingest_block_(rade_text_impl_t *obj, const RadeTextBlockFi
 
     if (fields.blockIndex == 0)
     {
-        memset(obj->rx_asm_received, 0, sizeof(obj->rx_asm_received));
-        obj->rx_asm_total_blocks = -1;
+        // A receiver that joins partway through block 0 decodes the later
+        // blocks first, and would otherwise throw them away here and wait
+        // for them to come round again: a whole extra cycle (~9 s for two
+        // blocks) before the message is delivered. So keep a later block
+        // still waiting for this block 0 -- the message not yet delivered
+        // -- when it ended exactly where the transmitter's cycle puts it,
+        // (cycleBlocks - b) codewords before this block 0 ends, give or take
+        // RADE_TEXT_SLIP_MAX slipped symbols.
+        //
+        // The block that ended just before this block 0 is the last one, so
+        // rx_cycle_blocks is already known here even on a receiver's first
+        // pass. With combine confirmation on, a confirmed block's endSym is
+        // the end of the later copy that confirmed it, which is just as
+        // good a measure.
+        //
+        // The transmitter restarts at block 0 whenever its message changes,
+        // so a block of the old message only lines up with the new block 0
+        // if the change fell within RADE_TEXT_SLIP_MAX symbols of the old
+        // cycle's own block 0 boundary, and the receiver hadn't yet
+        // delivered the old message in that pass. Then the two are spliced
+        // into one delivery, once, before the next pass delivers the new
+        // message whole (test 33). That adds nothing to what combining
+        // already does after a change: the accumulators hold the old
+        // message for a few cycles, and their decodes are spliced with the
+        // new message's at any point of the change. So a change mid-over
+        // isn't safe for this format; FreeDV holds a callsign change until
+        // it's back on receive, and a receiver resets when sync drops
+        // between overs.
+        const int cycleBlocks = fields.lastBlock ? 1 : obj->rx_cycle_blocks;
+        bool keep[RADE_TEXT_MAX_BLOCKS] = {};
+        int keptTotal = -1;
+        if (!obj->rx_asm_delivered && endSym >= 0 && cycleBlocks > 1)
+        {
+            for (int b = 1; b < cycleBlocks; b++)
+            {
+                if (!obj->rx_asm_received[b] || obj->rx_asm_end_sym[b] < 0)
+                {
+                    continue;
+                }
+                int gap = endSym - obj->rx_asm_end_sym[b];
+                int expected = (cycleBlocks - b) * LDPC_TOTAL_SIZE_BITS;
+                keep[b] = std::abs(gap - expected) <= RADE_TEXT_SLIP_MAX;
+                if (keep[b] && obj->rx_asm_total_blocks == b + 1)
+                {
+                    keptTotal = b + 1;
+                }
+            }
+        }
+        for (int b = 0; b < RADE_TEXT_MAX_BLOCKS; b++)
+        {
+            obj->rx_asm_received[b] = keep[b];
+        }
+        obj->rx_asm_total_blocks = keptTotal;
         obj->rx_asm_delivered = false;
     }
 
     memcpy(obj->rx_asm_chars[fields.blockIndex], fields.chars, RADE_TEXT_CHARS_PER_BLOCK);
     obj->rx_asm_received[fields.blockIndex] = true;
+    obj->rx_asm_end_sym[fields.blockIndex] = endSym;
     if (fields.lastBlock)
     {
         obj->rx_asm_total_blocks = fields.blockIndex + 1;
@@ -946,7 +1009,7 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
 
     if (decoded)
     {
-        rade_text_ingest_block_(obj, fields);
+        rade_text_ingest_block_(obj, fields, obj->rx_total_syms);
     }
     return decoded;
 }
@@ -1175,7 +1238,9 @@ void rade_text_rx_symbol(rade_text_t ptr, float sym)
             // across the whole thing.
             if (obj->rx_sweep_num_candidates == 1)
             {
-                rade_text_ingest_block_(obj, obj->rx_sweep_winner);
+                // Where in the stream a rotation of the snapshot sat isn't
+                // tracked, so neither is when this block ended.
+                rade_text_ingest_block_(obj, obj->rx_sweep_winner, -1);
             }
         }
     }
@@ -1201,6 +1266,7 @@ void rade_text_rx_reset(rade_text_t ptr)
     memset(obj->rx_confirm_pending, 0, sizeof(obj->rx_confirm_pending));
 
     memset(obj->rx_asm_received, 0, sizeof(obj->rx_asm_received));
+    std::fill(std::begin(obj->rx_asm_end_sym), std::end(obj->rx_asm_end_sym), -1);
     obj->rx_asm_total_blocks = -1;
     obj->rx_asm_delivered = false;
 }
