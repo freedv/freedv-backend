@@ -1569,11 +1569,16 @@ static bool test29_generate_concurrent_with_tx_stream()
     ulog_set_level(LOG_TRACE);
 
     // The stream resumes wherever the TX cursor was left, so the message can
-    // come round twice: nothing decodes before the window fills at
-    // CODEWORD_SYMS, and it's delivered at most once a cycle after that.
+    // come round more than once: the first-fill sweep can deliver as soon as
+    // the window fills at CODEWORD_SYMS, whatever the alignment, and every
+    // block end after that can deliver again (a one-block message's cycle is
+    // one block). That's at most ceil((needed - CODEWORD_SYMS) / CODEWORD_SYMS)
+    // more. For K6AQ that's 3; started from each of its 112 offsets, 105 give
+    // 2 callbacks and 7 give 3.
     // (What this test is for -- the TX side racing -- is TSan's to find;
     // `streamed` is just reported.)
-    const int maxCalls = (needed - CODEWORD_SYMS) / CODEWORD_SYMS + 1;
+    const int maxCalls =
+        (needed - CODEWORD_SYMS + CODEWORD_SYMS - 1) / CODEWORD_SYMS + 1;
     bool ok = state.callCount >= 1 && state.callCount <= maxCalls;
     for (auto& r : state.allReceived) {
         if (r != callsigns[0]) ok = false;
