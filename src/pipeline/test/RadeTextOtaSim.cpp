@@ -175,6 +175,11 @@ int main(int argc, char** argv)
         fclose(fp);
     }
     const int numFeatureFrames = (int)(features.size() / NB_FEATURES);
+    if (numFeatureFrames == 0)
+    {
+        fprintf(stderr, "%s: no feature frames (needs at least %d floats)\n", featureFile, NB_FEATURES);
+        return 1;
+    }
 
     rade_initialize();
 

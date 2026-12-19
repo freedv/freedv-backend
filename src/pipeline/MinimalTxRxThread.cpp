@@ -92,7 +92,7 @@ void MinimalTxRxThread::initializePipeline_()
         auto txStep = new RADETransmitStep(rade_, speechEnc_, radeText_);
         txStep->setNarrowbandInput(inputSampleRate_ <= 8000);
 
-        if (!disableProcessing_)
+        if (!disableTxProcessing_)
         {
             auto agcStep = new AgcStep(txStep->getInputSampleRate());
             auto rnnoiseStep = new RNNoiseStep();
@@ -105,7 +105,7 @@ void MinimalTxRxThread::initializePipeline_()
         // other thread reads it.
         txStep_.store(txStep, std::memory_order_release);
         
-        if (!disableProcessing_)
+        if (!disableTxProcessing_)
         {
             auto levelAdjustStep = new LevelAdjustStep(outputSampleRate_, +[]() FREEDV_NONBLOCKING { return TxScaleFactor_; });
             pipeline_->appendPipelineStep(levelAdjustStep);

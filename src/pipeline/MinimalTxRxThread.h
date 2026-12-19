@@ -78,7 +78,7 @@ public:
         , txStep_(nullptr)
         , rxStep_(nullptr)
         , rxGapSeen_(false)
-        , disableProcessing_(false)
+        , disableTxProcessing_(false)
     { 
         assert(inputSampleRate_ > 0);
         assert(outputSampleRate_ > 0);
@@ -101,11 +101,12 @@ public:
         inputSamples_ = nullptr;
     }
 
-    // Disables all audio processing. Intended for use only for tests.
-    // Must be called prior to start().
-    void disableProcessing()
+    // Disables the TX side's audio processing (noise suppression, AGC and
+    // level adjustment) around the RADE modulator; RX has none to disable.
+    // Intended for use only for tests. Must be called prior to start().
+    void disableTxProcessing()
     {
-        disableProcessing_ = true;
+        disableTxProcessing_ = true;
     }
 
     void start()
@@ -167,7 +168,7 @@ private:
     // Set while transmitting (RX input is dropped) so the resume can reset the
     // RX step.
     bool rxGapSeen_;
-    bool disableProcessing_;
+    bool disableTxProcessing_;
     std::atomic<signed char> snr_;
     std::atomic<int> sync_;
 

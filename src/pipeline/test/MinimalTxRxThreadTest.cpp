@@ -11,13 +11,15 @@
 //                       (speech rate in → modem rate out).
 //                    3. The modem-rate output is piped through an RX instance
 //                       (modem rate in → speech rate out).
-//                  Every combination must deliver the EOO callsign and
+//                  Every combination must deliver the callsign (K6AQ) and
 //                  bring back speech of about the right length and level.
 //                  Where Python is configured, feature files captured via
 //                  utTxFeatureFile / utRxFeatureFile are also scored by
-//                  radae's loss.py with --loss_test 0.15; without it (e.g.
-//                  on Windows) only the first 10 s of speech is used, to
-//                  keep the run short.
+//                  radae's loss.py with --loss_test 0.0895, ignoring the first
+//                  100 and last 300 feature frames (--clip_start/--clip_end),
+//                  the limit and clipping of the proposed validation test;
+//                  without it (e.g. on Windows) only the first 10 s of speech
+//                  is used, to keep the run short.
 //
 //                  Valid speech rates  (TX input / RX output): 16000, 22050,
 //                    24000, 32000, 44100, 48000 Hz.
@@ -189,14 +191,13 @@ static bool runPipeline(
     auto txThread  = std::make_unique<MinimalTxRxThread>(
         true, speechRate, modemRate,
         txHelper, rade, speechEnc, speechDec, radeText, &cbData);
-    txThread->disableProcessing();
+    txThread->disableTxProcessing();
 
     // Create RX thread (modemRate in → speechRate out)
     auto rxHelper = std::make_shared<MinimalRealtimeHelper>();
     auto rxThread  = std::make_unique<MinimalTxRxThread>(
         false, modemRate, speechRate,
         rxHelper, rade, speechEnc, speechDec, radeText, &cbData);
-    rxThread->disableProcessing();
 
     // Start both threads and let them initialise
     txThread->start(); rxThread->start();

@@ -185,8 +185,8 @@ letting them cluster, which belief propagation handles much better.
 
 `rade_text_generate_tx_string(ptr, str, strlength)`:
 
-1. Converts `str` to OTA alphabet symbols (§1.2), splits into 1–4 blocks of 8 characters
-   each (dropping trailing zero-padding).
+1. Converts `str` to OTA alphabet symbols (§1.2) and splits them into 1–4 blocks of 8
+   characters each, padding the last with zeros (the receiver drops them, §1.2).
 2. For each block: computes the CRC (§1.6), assembles the 56-bit payload (§1.4), runs it
    through the LDPC encoder (§1.5), then interleaves the 112-bit codeword (§1.7).
 3. Swaps the new blocks in and resets the streaming cursor to block 0, symbol 0, under a
@@ -243,8 +243,8 @@ rotation of it is a codeword.
   arrival count, so without a reset they would sum symbols from either side of
   such a gap as though they carried the same bit.
   Call it from the thread that calls `rade_text_rx_symbol()`: unlike the
-  `rade_text_enable_*()` calls it takes no lock, so it can't run while symbols
-  are being fed.
+  `rade_text_enable_*()` calls it takes no lock, so it must not run while
+  symbols are being fed.
 
 **Receive combining** (on by default; `rade_text_enable_rx_combining()`). The
 transmitter repeats its block cycle back to back, so the symbol received at time *k*
@@ -258,6 +258,8 @@ the steady-state gain equals about 5.7 equally weighted copies.
 
 * Each accumulator's most recent 112 positions line up with the raw sliding window, so
   they become codeword-aligned at the same moments and need no separate rotation search.
+  (Once slip tracking, below, has moved an accumulator's write position, it lines up
+  instead with where the symbols should have landed had none been inserted or dropped.)
   When the raw window doesn't decode, the receiver tries the same window in each
   accumulator that holds at least `RADE_TEXT_COMBINE_MIN_COPIES = 2` copies, shortest
   cycle first, and stops at the first success.

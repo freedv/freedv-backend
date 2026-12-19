@@ -65,9 +65,10 @@ static constexpr int CODEWORD_SYMS = 112;
 // rade_text_rx_symbol() spreads its rotation-sweep search across several
 // calls rather than deciding the instant the buffer fills (see
 // ROTATIONS_PER_CALL in rade_text.cpp), so tests need to feed some margin
-// of symbols beyond one codeword before a decode can complete. This margin
-// is generous enough to accommodate that internal chunk size without
-// hardcoding it here.
+// of symbols beyond one codeword before a decode can complete. That takes
+// LDPC_TOTAL_SIZE_BITS / ROTATIONS_PER_CALL calls: 112 / 8 = 14 today, which
+// this margin covers with a few to spare. It isn't exported, so this assumes
+// ROTATIONS_PER_CALL >= 6 (112 / 6 = 19 calls); lower it, and raise this.
 static constexpr int SWEEP_MARGIN = 20;
 static constexpr int SWEEP_COMPLETE_SYMS = CODEWORD_SYMS + SWEEP_MARGIN;
 
@@ -955,8 +956,9 @@ static bool test17_multi_block_mid_cycle_join()
 // combining accumulators should build up enough SNR over several cycles to
 // recover it -- with or without the confirmation filter, which only adds
 // one codeword of latency. The same noisy symbols are fed to a receiver with
-// combining disabled for comparison (informational only -- it's expected to
-// mostly fail).
+// combining disabled, which must mostly fail (0 of 6 when written): that's
+// what shows rade_text_enable_rx_combining(0) really turns combining off,
+// and that combining is what decodes the rest.
 // ---------------------------------------------------------------------------
 static bool test18_rx_combining_low_snr()
 {
@@ -1000,7 +1002,8 @@ static bool test18_rx_combining_low_snr()
         }
     }
 
-    bool ok = combinedOk >= TRIALS - 1 && confirmedOk >= TRIALS - 1 && wrong == 0;
+    bool ok = combinedOk >= TRIALS - 1 && confirmedOk >= TRIALS - 1 && wrong == 0 &&
+              plainOk <= TRIALS / 3;
     printf("  combining: %d/%d  with confirm: %d/%d  without: %d/%d  wrong decodes: %d\n",
            combinedOk, TRIALS, confirmedOk, TRIALS, plainOk, TRIALS, wrong);
     printf("Receive combining low SNR: %s\n\n", ok ? "PASS" : "FAIL");

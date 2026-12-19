@@ -119,6 +119,14 @@ int main()
     float waterfall_fer10 = NAN;  // lowest Eb/N0 with FER <= 0.10
     float waterfall_fer01 = NAN;  // lowest Eb/N0 with FER <= 0.01
 
+    // The one point that's checked, so a loss of sensitivity fails rather
+    // than just printing a worse waterfall. When written, FER was 0.178 at
+    // -1 dB, 0.038 at 0 dB and 0.004 at +1 dB, so this fails on a loss of
+    // about 1 dB; at 500 frames 0.10 is ~7 standard deviations above 0.038.
+    constexpr float GATE_EBN0_DB = 0.0f;
+    constexpr float GATE_MAX_FER = 0.10f;
+    float gate_fer = NAN;
+
     for (float ebn0_db : {-6.0f, -5.0f, -4.0f, -3.0f, -2.0f, -1.0f,
                            0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f}) {
         // Rate-1/2 BPSK: per-symbol noise variance sigma^2 = 1 / (2 * Eb/N0 * rate)
@@ -158,14 +166,21 @@ int main()
         printf("%6.1f  %6.3f    %4.1f   %5d  %8d\n",
                ebn0_db, fer, total_iters / FRAMES, conv, frame_errors_conv);
 
+        if (ebn0_db == GATE_EBN0_DB) gate_fer = fer;
         if (std::isnan(waterfall_fer10) && fer <= 0.10f) waterfall_fer10 = ebn0_db;
         if (std::isnan(waterfall_fer01) && fer <= 0.01f) waterfall_fer01 = ebn0_db;
     }
 
     printf("Lowest Eb/N0 with FER<=0.10: %s\n",
            std::isnan(waterfall_fer10) ? "none in range" : (std::to_string(waterfall_fer10) + " dB").c_str());
-    printf("Lowest Eb/N0 with FER<=0.01: %s\n\n",
+    printf("Lowest Eb/N0 with FER<=0.01: %s\n",
            std::isnan(waterfall_fer01) ? "none in range" : (std::to_string(waterfall_fer01) + " dB").c_str());
+    {
+        bool ok = gate_fer <= GATE_MAX_FER;  // false if the point wasn't swept (NaN)
+        printf("FER at %.1f dB: %.3f (must be <= %.2f): %s\n\n",
+               GATE_EBN0_DB, gate_fer, GATE_MAX_FER, ok ? "PASS" : "FAIL");
+        success &= ok;
+    }
 
     // --- Test 3: LLR sign check for both BPSK constellation points ---
     //
