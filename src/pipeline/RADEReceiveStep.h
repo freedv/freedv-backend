@@ -63,6 +63,9 @@ public:
     virtual int getInputSampleRate() const FREEDV_NONBLOCKING override;
     virtual int getOutputSampleRate() const FREEDV_NONBLOCKING override;
     virtual short* execute(short* inputSamples, int numInputSamples, int* numOutputSamples) FREEDV_NONBLOCKING override;
+    // Also discards the text decoder's RX state (rade_text_rx_reset()), which
+    // takes no lock: like execute(), call it only from the thread that runs
+    // the pipeline (see IPipelineStep), never alongside execute().
     virtual void reset() FREEDV_NONBLOCKING override;
     
     int getSync() const { return syncState_.load(std::memory_order_acquire); }

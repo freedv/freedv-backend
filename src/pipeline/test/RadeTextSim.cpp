@@ -429,7 +429,8 @@ static void runNoiseMode(int trials, float seconds, bool combine, bool confirm)
 
     double hours = (double)trials * seconds / 3600.0;
     printf("combine,confirm,noise_hours,false_decodes,per_hour\n%d,%d,%.2f,%ld,%.3f\n",
-           combine ? 1 : 0, confirm ? 1 : 0, hours, (long)falseDecodes, falseDecodes / hours);
+           combine ? 1 : 0, confirm ? 1 : 0, hours, (long)falseDecodes,
+           hours > 0 ? falseDecodes / hours : 0.0);
 }
 
 int main(int argc, char** argv)

@@ -671,13 +671,14 @@ static bool test12_sigma07_no_false_positive()
     // delivered anything would pass the wrong-callsign check below. This is
     // also what shows Test 13's levels, where nothing decodes, aren't passing
     // because the decoder is broken.
-    constexpr int MIN_CORRECT = (6 * 30) / 2;
+    constexpr int TRIALS = 30;
+    constexpr int MIN_CORRECT = (int)(sizeof(callsigns) / sizeof(callsigns[0])) * TRIALS / 2;
     int total_wrong = 0;
     int total_cb    = 0;
     int total_pass  = 0;
 
     for (const char* cs : callsigns) {
-        auto r = noiseTrials(cs, 0.7f, 30, 4000u);
+        auto r = noiseTrials(cs, 0.7f, TRIALS, 4000u);
         total_wrong += r.cb_wrong;
         total_cb    += r.cb_any;
         total_pass  += r.correct;
@@ -956,9 +957,13 @@ static bool test17_multi_block_mid_cycle_join()
 // combining accumulators should build up enough SNR over several cycles to
 // recover it -- with or without the confirmation filter, which only adds
 // one codeword of latency. The same noisy symbols are fed to a receiver with
-// combining disabled, which must mostly fail (0 of 6 when written): that's
-// what shows rade_text_enable_rx_combining(0) really turns combining off,
-// and that combining is what decodes the rest.
+// combining disabled, which must mostly fail: that's what shows
+// rade_text_enable_rx_combining(0) really turns combining off, and that
+// combining is what decodes the rest.
+//
+// The noise is addPortableNoiseToSyms(), so the counts are the same on every
+// platform. Measured: 10 of 10 with combining, 10 of 10 with confirmation,
+// 2 of 10 without; the limits below leave a couple of trials' room.
 // ---------------------------------------------------------------------------
 static bool test18_rx_combining_low_snr()
 {
@@ -966,7 +971,7 @@ static bool test18_rx_combining_low_snr()
 
     const char* callsign = "KG6AOV";
     const float sigma = 1.2f;
-    const int TRIALS = 6;
+    const int TRIALS = 10;
     const int CYCLES = 12;
     int combinedOk = 0, confirmedOk = 0, plainOk = 0, wrong = 0;
 
@@ -981,7 +986,7 @@ static bool test18_rx_combining_low_snr()
         std::vector<float> syms(CODEWORD_SYMS * CYCLES);
         for (int i = 0; i < (int)syms.size(); i++)
             syms[i] = clean[(i + 37 * t) % CODEWORD_SYMS]; // vary join point
-        addNoiseToSyms(syms, sigma, rng);
+        addPortableNoiseToSyms(syms, sigma, rng);
 
         // 0 = no combining, 1 = combining, 2 = combining + confirmation filter
         for (int combine = 0; combine <= 2; combine++)
@@ -1002,8 +1007,8 @@ static bool test18_rx_combining_low_snr()
         }
     }
 
-    bool ok = combinedOk >= TRIALS - 1 && confirmedOk >= TRIALS - 1 && wrong == 0 &&
-              plainOk <= TRIALS / 3;
+    bool ok = combinedOk >= TRIALS - 2 && confirmedOk >= TRIALS - 2 && wrong == 0 &&
+              plainOk <= TRIALS / 2;
     printf("  combining: %d/%d  with confirm: %d/%d  without: %d/%d  wrong decodes: %d\n",
            combinedOk, TRIALS, confirmedOk, TRIALS, plainOk, TRIALS, wrong);
     printf("Receive combining low SNR: %s\n\n", ok ? "PASS" : "FAIL");

@@ -258,6 +258,9 @@ struct RadeTextBlockFields
 static audio_spin_mutex lastEncodedLock;
 static float LastEncodedLDPC[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
 static char LastLDPCAsBits[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
+// How many of them the last message had: the rest are left zeroed and are
+// no reference at all.
+static int LastNumBlocks = 0;
 
 // The registered callback and its user data swap as one unit: rade_text_set_rx_callback()
 // runs on the application thread while the RX worker thread calls the callback.
@@ -637,6 +640,7 @@ static bool rade_text_ldpc_decode(rade_text_impl_t *obj, std::array<uint8_t, LDP
     // generation rather than a half-overwritten one.
     float lastEncodedLDPC[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
     char lastLDPCAsBits[RADE_TEXT_MAX_BLOCKS][LDPC_TOTAL_SIZE_BITS];
+    int lastNumBlocks = 0;
 
     // One load, not two: enableStats is atomic and rade_text_enable_stats_output()
     // runs on the application thread, so the two blocks below could disagree and
@@ -652,9 +656,10 @@ static bool rade_text_ldpc_decode(rade_text_impl_t *obj, std::array<uint8_t, LDP
         lastEncodedLock.lock();
         memcpy(lastEncodedLDPC, LastEncodedLDPC, sizeof(lastEncodedLDPC));
         memcpy(lastLDPCAsBits, LastLDPCAsBits, sizeof(lastLDPCAsBits));
+        lastNumBlocks = LastNumBlocks;
         lastEncodedLock.unlock();
 
-        for (int block = 0; block < RADE_TEXT_MAX_BLOCKS; block++)
+        for (int block = 0; block < lastNumBlocks; block++)
         {
             for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
             {
@@ -675,22 +680,32 @@ static bool rade_text_ldpc_decode(rade_text_impl_t *obj, std::array<uint8_t, LDP
             // Calculate coded BER, against the block this decoded as.
             const int block = (int)get_bits_lsb_first_(
                 decodeResult.message.data(), RADE_TEXT_BLOCK_INDEX_BIT_OFFSET, RADE_TEXT_BLOCK_INDEX_BITS);
-            int bitsCoded = 0;
-            int errorsCoded = 0;
-            for (int index = 0; index < LDPC_PAYLOAD_BITS; index++)
+            if (block >= lastNumBlocks)
             {
-                bitsCoded++;
-                int err = lastLDPCAsBits[block][index] != decodeResult.message[index];
-                if (err)
-                {
-                    errorsCoded++;
-                }
+                // Not a block of the message we sent (another station's, or
+                // a wrong codeword), so there's nothing to compare it with.
+                log_debug("noise var: %f", sigma2);
+                log_debug("BER: no reference for block %d (last TX had %d)", block, lastNumBlocks);
             }
+            else
+            {
+                int bitsCoded = 0;
+                int errorsCoded = 0;
+                for (int index = 0; index < LDPC_PAYLOAD_BITS; index++)
+                {
+                    bitsCoded++;
+                    int err = lastLDPCAsBits[block][index] != decodeResult.message[index];
+                    if (err)
+                    {
+                        errorsCoded++;
+                    }
+                }
 
-            log_debug("noise var: %f", sigma2);
-            log_debug("Raw Tbits:   %6d Terr: %6d BER: %4.3f (block %d)", bitsRaw, errorsRaw[block], (float)errorsRaw[block] / (bitsRaw + 1E-12), block);
-            float coded_ber = (float)errorsCoded / (bitsCoded + 1E-12);
-            log_debug("Coded Tbits: %6d Terr: %6d BER: %4.3f", bitsCoded, errorsCoded, coded_ber);
+                log_debug("noise var: %f", sigma2);
+                log_debug("Raw Tbits:   %6d Terr: %6d BER: %4.3f (block %d)", bitsRaw, errorsRaw[block], (float)errorsRaw[block] / (bitsRaw + 1E-12), block);
+                float coded_ber = (float)errorsCoded / (bitsCoded + 1E-12);
+                log_debug("Coded Tbits: %6d Terr: %6d BER: %4.3f", bitsCoded, errorsCoded, coded_ber);
+            }
         }
 
         // Only log convergence, not every failed attempt -- with the
@@ -871,6 +886,17 @@ static bool rade_text_try_sliding_window_(rade_text_impl_t *obj, float *window)
         if (obj->rx_total_syms < RADE_TEXT_COMBINE_MIN_COPIES * period)
         {
             break; // longer periods have even fewer copies
+        }
+        if (obj->rx_cycle_blocks > 0 && ((b + 1) % obj->rx_cycle_blocks) != 0)
+        {
+            // Not a whole number of the transmitter's cycles, so it holds no
+            // coherent signal, and decoding it would only spend real-time
+            // budget (rade_text_track_slip_() skips it too). If the sender
+            // switches to a message whose block count this rules out, its
+            // combining waits until that message's last block decodes some
+            // other way and updates rx_cycle_blocks (or sync is lost, and
+            // rade_text_rx_reset() clears it).
+            continue;
         }
 
         float combined[LDPC_TOTAL_SIZE_BITS];
@@ -1269,10 +1295,8 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
 
     lastEncodedLock.lock();
     memcpy(LastLDPCAsBits, ldpcAsBits, sizeof(ldpcAsBits));
-    if (impl->enableStats)
-    {
-        memcpy(LastEncodedLDPC, encoded, sizeof(encoded));
-    }
+    memcpy(LastEncodedLDPC, encoded, sizeof(encoded));
+    LastNumBlocks = numBlocks;
     lastEncodedLock.unlock();
 
     // Publish, restarting the streaming cursor so the newly generated message

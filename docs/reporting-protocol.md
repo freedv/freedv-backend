@@ -24,9 +24,9 @@ Source of truth is the code in `src/pipeline/rade_text.{h,cpp}`,
 `src/reporting/IReporter.h`,
 `src/reporting/FreeDVReporter.{h,cpp}`, `src/util/SocketIoClient.{h,cpp}`,
 `src/reporting/UdpReporter.{h,cpp}`, `src/util/UdpHandler.{h,cpp}` and
-`src/reporting/CsvReporter.{h,cpp}`. Line
-references below point at this revision; consult the files directly for anything not
-covered here.
+`src/reporting/CsvReporter.{h,cpp}`. Code is cited by function or constant name
+rather than line number, so the citations don't go stale as the files change; consult
+the files directly for anything not covered here.
 
 Usage examples referenced throughout come from
 [`drowe67/freedv-gui`](https://github.com/drowe67/freedv-gui) (the reference GUI client)
@@ -59,8 +59,11 @@ them.
   between codewords; the transmitter just free-runs through block 0, block 1, ...,
   block N‑1, block 0, ... for as long as it is keying.
 * The receiver has no a-priori knowledge of where a codeword starts. It keeps a
-  112-symbol sliding window and performs LDPC decode attempts against rotations of that
-  window until one converges cleanly *and* passes an 8-bit CRC embedded in the payload.
+  112-symbol sliding window and attempts an LDPC decode of it at each new symbol, so
+  every alignment is tried in turn as the window slides, until one converges cleanly
+  *and* passes an 8-bit CRC embedded in the payload. When the window first fills, it
+  also sweeps the rotations of that one snapshot, to catch a one-block message without
+  waiting for its alignment to come round (§1.9).
 * Blocks carry a 2-bit index and a "last block" flag so a multi-block (>8 character)
   message can be reassembled even if the receiver tunes in mid-cycle or blocks are
   decoded out of order.
@@ -206,8 +209,9 @@ demodulated symbol. It maintains a 112-symbol circular buffer of the most recent
 received soft symbols. For a one-block message that buffer is a cyclic rotation
 of the true codeword — the receiver just doesn't know the rotation offset when
 it starts listening. For a message of N blocks the transmitter's cycle is
-N × 112 symbols, so the first full buffer normally straddles two blocks and no
-rotation of it is a codeword.
+N × 112 symbols, so the first full buffer normally straddles two blocks, and a
+rotation of it decodes only if the join is close enough to a block boundary for the
+code to correct the rest.
 
 * The **live window** — the buffer as it slides, one new symbol per call — is
   tested on every symbol, raw and, where they hold enough copies, in each
@@ -346,7 +350,7 @@ handshake/upgrade dance; it opens a WebSocket straight away:
 ws://<host>:<port>/socket.io/?EIO=4&transport=websocket
 ```
 
-(`SocketIoClient::onConnect_()`, `SocketIoClient.cpp:145-186`). When TLS is requested
+(`SocketIoClient::onConnect_()`). When TLS is requested
 (`useSecureConnection_` / `-DDISABLE_TLS_SUPPORT` not set), encryption is applied
 underneath by `TcpConnectionHandler` at the raw-socket level (OpenSSL/LibreSSL) — the
 URI scheme websocketpp sees is always literally `ws://` because it only builds the
@@ -354,20 +358,20 @@ WebSocket framing over an iostream-style transport; the actual bytes on the wire
 still TLS-wrapped when TLS is enabled.
 
 * Default port: 80, or 443 when `useSecureConnection_` is true and TLS support is
-  compiled in (`FreeDVReporter.cpp:360-377`).
+  compiled in (`FreeDVReporter::connect_()`).
 * `hostname` may be `host` or `host:port`; an explicit port in the string overrides the
   default.
-* Default server: `qso.freedv.org` (`FREEDV_REPORTER_DEFAULT_HOSTNAME`,
-  `FreeDVReporter.h:51`), used whenever an empty hostname is passed to the constructor.
+* Default server: `qso.freedv.org` (`FREEDV_REPORTER_DEFAULT_HOSTNAME` in
+  `FreeDVReporter.h`), used whenever an empty hostname is passed to the constructor.
 * Auto-reconnect: enabled unconditionally (`sioClient_->connect(host, port, true,
-  tls)`); a dropped connection retries every 5000 ms (`RECONNECT_INTERVAL_MS`,
-  `TcpConnectionHandler.cpp:60`).
+  tls)`); a dropped connection retries every 5000 ms (`RECONNECT_INTERVAL_MS` in
+  `TcpConnectionHandler.cpp`).
 * Keepalive: on the Engine.IO `open` packet the server-advertised `pingInterval` +
   `pingTimeout` (ms) become the client's own watchdog timeout. The server sends
   Engine.IO ping (`2`) periodically; the client replies pong (`3`) immediately and resets
   its watchdog. If no ping arrives within `pingInterval + pingTimeout`, the client treats
-  the connection as dead and disconnects/reconnects (`SocketIoClient.cpp:38-45,
-  223-313`).
+  the connection as dead and disconnects/reconnects (`pingTimer_`, set up in the `SocketIoClient`
+  constructor and armed in `SocketIoClient::handleEngineIoMessage_()`).
 
 ### 2.2 Engine.IO / Socket.IO packet framing
 
@@ -395,18 +399,18 @@ So a client emitting `tx_report` sends the literal WebSocket text frame:
 ```
 42["tx_report",{"mode":"RADEV1","transmitting":true}]
 ```
-(`SOCKET_IO_TX_PREFIX = "42"`, `SocketIoClient::emit()`, `SocketIoClient.cpp:90-129`).
+(`SOCKET_IO_TX_PREFIX = "42"`, `SocketIoClient::emit()`).
 
 ### 2.3 Authentication
 
 Authentication happens as the payload of the Socket.IO `40` (namespace CONNECT) packet,
-sent immediately after the WebSocket opens (`SocketIoClient.cpp:157-162`,
-`FreeDVReporter::connect_()`, `FreeDVReporter.cpp:315-399`). There is no separate
+sent immediately after the WebSocket opens (`SocketIoClient::onConnect_()`,
+`FreeDVReporter::connect_()` and `FreeDVReporter::createAuthDoc_()`). There is no separate
 login step and no token — the "auth" is simply this JSON object, built once at
 `connect()` time:
 
 If the client has **no callsign or no grid square** configured
-(`isValidForReporting()` is false — `FreeDVReporter.cpp:310-313`), it authenticates
+(`FreeDVReporter::isValidForReporting()` is false), it authenticates
 read-only:
 ```json
 {
@@ -437,7 +441,7 @@ Field notes:
 | `version` | Free-form client version string, e.g. `"FreeDV " + GetFreeDVVersion()` in `freedv-gui` |
 | `rx_only` | Whether this station only receives (never transmits) |
 | `os` | Free-form OS description from `GetOperatingSystemString()` (`src/os/os_interface.h`) |
-| `protocol_version` | Currently `2` (`FREEDV_REPORTER_PROTOCOL_VERSION`, `FreeDVReporter.h:145-147`); always sent, regardless of role |
+| `protocol_version` | Currently `2` (`FREEDV_REPORTER_PROTOCOL_VERSION` in `FreeDVReporter.h`); always sent, regardless of role |
 
 The server acks the namespace connect (Socket.IO `40`), then emits its own
 `connection_successful` application event (§2.5) once it has fully accepted the client;
@@ -549,24 +553,24 @@ Implemented in `src/reporting/UdpReporter.{h,cpp}` on top of the generic
 connection to a central server — it's a **local, send-only, fire-and-forget UDP
 broadcast/multicast** of each received callsign as a single JSON datagram, intended for
 other software on the same machine/LAN to pick up (e.g. logging applications), in the
-same spirit as WSJT-X's UDP broadcast (`UdpHandler.cpp:276` explicitly notes this: *"This
+same spirit as WSJT-X's UDP broadcast (a comment in `UdpHandler::receiveImpl_()` explicitly notes this: *"This
 class is mainly for WSJT-X style logging"*).
 
 ### 3.1 Transport
 
 * Plain UDP, one datagram per received callsign — no handshake, no acknowledgement, no
   session state, and nothing is ever read back (`UdpReporter::onReceive_()` is a no-op,
-  `UdpReporter.h:67`).
+  in `UdpReporter.h`).
 * `UdpReporter(address, port)` opens a UDP socket bound to no particular local address/
   port, and always sends to the same configured destination `address:port`
-  (`UdpReporter.cpp:45-56`, `UdpHandler::open("", 0, address, port)`).
+  (the `UdpReporter` constructor, `UdpHandler::open("", 0, address, port)`).
 * `address` is a literal IPv4 or IPv6 address (not a hostname — `UdpHandler`'s resolver
-  uses `AI_NUMERICHOST`, `UdpHandler.cpp:280-305`). It can be:
+  uses `AI_NUMERICHOST`, `UdpHandler::resolveIpAddress_()`). It can be:
   * a **unicast** address, in which case datagrams simply go to that one host, or
   * a **multicast** address (`224.0.0.0`–`239.255.255.255` for IPv4, `ff00::/8` for
     IPv6), in which case `UdpHandler` automatically joins that multicast group on the
     default interface when the socket is opened (`isMulticastAddress_()` /
-    `joinMulticastGroup_()`, `UdpHandler.cpp:307-433`) — this is what lets other local
+    `joinMulticastGroup_()`) — this is what lets other local
     processes listening on that multicast group receive the datagrams without needing
     to know this process's address ahead of time.
 * `freedv-gui`'s reference default (`ReportingConfiguration.cpp`) and
@@ -583,8 +587,7 @@ class is mainly for WSJT-X style logging"*).
 ### 3.2 Datagram payload
 
 Each call to `addReceiveRecord(callsign, mode, frequency, snr)` serialises and sends
-exactly one JSON object as the UDP payload (`UdpReporter::addReceiveRecord()`,
-`UdpReporter.cpp:79-129`):
+exactly one JSON object as the UDP payload (`UdpReporter::addReceiveRecord()`):
 
 ```json
 {
@@ -602,7 +605,7 @@ exactly one JSON object as the UDP payload (`UdpReporter::addReceiveRecord()`,
 | Field | Type | Notes |
 |---|---|---|
 | `type` | string | Always the literal `"fdv_callsign"` — a receiver can use this to distinguish this payload from other UDP traffic that might land on the same port. |
-| `version` | int | Message schema version, currently always `1` (`JSON_MESSAGE_VERSION`, `UdpReporter.h:75`). Bump expected if the schema changes. |
+| `version` | int | Message schema version, currently always `1` (`JSON_MESSAGE_VERSION` in `UdpReporter.h`). Bump expected if the schema changes. |
 | `timestamp` | string | UTC timestamp of the report, ISO-8601 `YYYY-MM-DDTHH:MM:SSZ` (`gmtime_r`/`gmtime_s` then `strftime`, in `UdpReporter::addReceiveRecord()`). |
 | `callsign` | string | The received callsign, exactly as passed to `addReceiveRecord()` (e.g. as decoded via the RADE reliable-text channel in §1, or via another mode's equivalent). |
 | `mode` | string | The FreeDV mode string in use, e.g. `"RADEV1"`, `"700D"`, `"2020"`. |
