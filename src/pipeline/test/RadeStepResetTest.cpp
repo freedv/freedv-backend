@@ -324,16 +324,37 @@ bool rxAppliesFrequencyOffset()
     // incoming stream instead of passing it through unmodified. (An offset
     // within the ±31 Hz V2 acquires over: from rade_c PR #31, a signal
     // further off than that is rejected as a false sync, and gives nothing.)
-    RadeSession session;
-    std::unique_ptr<RADEReceiveStep> step(new RADEReceiveStep(
-        session.dv, session.speechDec, nullptr,
-        +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
-        +[]() FREEDV_NONBLOCKING { return 20.0f; }));
-    auto out = run(*step, modem);
-    bool result = !out.empty();
+    // RADE corrects such an offset itself, so the output isn't expected to
+    // be worse, just different: two receivers without an offset give the
+    // same samples, and the one with it must not.
+    auto receive = [&](float offsetHz) {
+        RadeSession session;
+        static float offset;
+        offset = offsetHz;
+        std::unique_ptr<RADEReceiveStep> step(new RADEReceiveStep(
+            session.dv, session.speechDec, nullptr,
+            +[](RADEReceiveStep*) FREEDV_NONBLOCKING {},
+            +[]() FREEDV_NONBLOCKING { return offset; }));
+        return run(*step, modem);
+    };
+    auto unshifted = receive(0.0f);
+    auto unshiftedAgain = receive(0.0f);
+    auto shifted = receive(20.0f);
+
+    bool result = !shifted.empty();
     if (!result)
     {
         std::cerr << "[no output samples from shifted receiver]...";
+    }
+    if (!sameSamples(unshiftedAgain, unshifted))
+    {
+        std::cerr << "[the receiver isn't repeatable, so the offset can't be told apart]...";
+        result = false;
+    }
+    if (shifted == unshifted)
+    {
+        std::cerr << "[the offset changed nothing]...";
+        result = false;
     }
     return result;
 }
@@ -342,7 +363,9 @@ bool rxTextWithoutCallsignTextState()
 {
     // V2 streams the callsign one data symbol per modem frame (~25 bits/s)
     // rather than in the end-of-over. Ten seconds carries the one-block
-    // message about twice, with time for the receiver to acquire first.
+    // message about twice, with time for the receiver to acquire first. (No
+    // noise, so it's repeatable: measured, the first decode needs 6 s of
+    // speech and 10 s gives two, so the margin is most of a cycle.)
     RadeSession session;
     rade_text_t txText = rade_text_create();
     rade_text_generate_tx_string(txText, "K6AQ", 4);

@@ -44,8 +44,14 @@
 bool testPassed = false;
 #include "pipeline_globals.h"
 
-std::default_random_engine generator;
-std::uniform_real_distribution<double> distribution(-0.789, 0.789);
+// mt19937 with a fixed seed and its own uniform mapping, rather than
+// std::default_random_engine and std::uniform_real_distribution, which each
+// standard library implements differently: the same noise on every platform.
+std::mt19937 generator(1);
+static double uniformNoise()
+{
+    return -0.789 + 1.578 * ((double)generator() / 4294967296.0);
+}
 
 void OnRadeTextRx(rade_text_t rt, const char* txt_ptr, int length, void* state) 
 {
@@ -57,7 +63,7 @@ void addNoise(short* ptr, int size)
 {
     for (int i = 0; i < size; i++)
     {
-        double noise = 16384 * distribution(generator);
+        double noise = 16384 * uniformNoise();
         noise = (noise + (double)ptr[i]) / 0.707;
         if (noise > SHRT_MAX) noise = SHRT_MAX;
         else if (noise < SHRT_MIN) noise = SHRT_MIN;
@@ -101,6 +107,8 @@ int main()
     // receive it. The callsign streams continuously at ~25 bits/s, so this
     // needs to run well past one full 112-bit codeword cycle (~4.5s) to give
     // the receiver a chance to acquire sync and decode at least once.
+    // Measured with this noise: the first decode needs 55 of these 100 ms
+    // blocks, so 100 leaves a whole cycle to spare.
     int nout = 0;
     int noutRx = 0;
     constexpr int SAMPLES_PER_TX = 1638; // 100ms @ 16 kHz sample rate

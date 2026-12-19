@@ -78,6 +78,7 @@ public:
         , txStep_(nullptr)
         , rxStep_(nullptr)
         , rxGapSeen_(false)
+        , rxStepResets_(0)
         , disableTxProcessing_(false)
     { 
         assert(inputSampleRate_ > 0);
@@ -141,6 +142,12 @@ public:
     signed char getSnr() { return snr_.load(std::memory_order_acquire); }
     int getSync() { return sync_.load(std::memory_order_acquire); }
 
+    // How many times the RX worker has reset its receive step: once as each
+    // session starts, and again each time receiving resumes after a
+    // transmission. Lets the tests see those resets happen, which otherwise
+    // only show as the text decoder's combining starting afresh.
+    int getRxStepResetCount() const { return rxStepResets_.load(std::memory_order_acquire); }
+
 private:
     struct rade* rade_;
     rade_speech_enc* speechEnc_;
@@ -168,6 +175,7 @@ private:
     // Set while transmitting (RX input is dropped) so the resume can reset the
     // RX step.
     bool rxGapSeen_;
+    std::atomic<int> rxStepResets_;
     bool disableTxProcessing_;
     std::atomic<signed char> snr_;
     std::atomic<int> sync_;

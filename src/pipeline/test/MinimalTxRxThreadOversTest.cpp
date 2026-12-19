@@ -133,8 +133,9 @@ public:
 bool secondTransmissionStartsClean()
 {
     // Each transmission is 15 s: RADE V2 sends the callsign continuously,
-    // one cycle every ~4.5 s, but from a cold start the receiver needs about
-    // 9-12 s of signal for its first decode (8 s gave none).
+    // one cycle every ~4.5 s. Measured, each 15 s over delivers it 3 times,
+    // and even an 8 s one delivers it once (once from the first over, twice
+    // from the second), so needing one from each leaves a wide margin.
     const int OVER_SECONDS = 15;
     auto speech = loadSpeech16k(2.0 * OVER_SECONDS);
     if (speech.size() < (size_t)(2 * OVER_SECONDS * SPEECH_RATE))
@@ -416,12 +417,87 @@ bool gettersAnswerBeforeTheTransmitStepExists()
     return result;
 }
 
+// The RX worker resets its receive step (and with it the text decoder's
+// combining) as each session starts, and again when receiving resumes after a
+// transmission: the gap isn't a whole number of modem frames, so the
+// decoder's position in the sender's cycle is stale. Neither shows in the
+// speech, so the thread's count of them is checked: one at the start, none
+// more while receiving or while transmitting, one more on resuming.
+bool rxResetsWhenResumingAfterTransmit()
+{
+    char modelFile[1] = {0};
+    struct rade* rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
+    if (rade == nullptr)
+    {
+        std::cerr << "[rade_open failed]...";
+        return false;
+    }
+    rade_speech_enc* speechEnc = rade_speech_enc_open();
+    rade_speech_dec* speechDec = rade_speech_dec_open();
+    rade_text_t radeText = rade_text_create();
+
+    paCallBackData cbData;
+    cbData.infifo1 = new GenericFIFO<short>(SPEECH_RATE);
+    cbData.outfifo1 = new GenericFIFO<short>(MODEM_RATE);
+    cbData.infifo2 = new GenericFIFO<short>(MODEM_RATE);
+    cbData.outfifo2 = new GenericFIFO<short>(SPEECH_RATE);
+
+    g_tx.store(false, std::memory_order_release);
+    auto helper = std::make_shared<MinimalRealtimeHelper>();
+    auto rxThread = std::make_unique<MinimalTxRxThread>(false, MODEM_RATE, SPEECH_RATE, helper, rade, speechEnc, speechDec, radeText, &cbData);
+    rxThread->start();
+    rxThread->waitForReady();
+    rxThread->signalToStart();
+
+    auto waitForCount = [&](int count) {
+        auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (rxThread->getRxStepResetCount() < count && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(10ms);
+        return rxThread->getRxStepResetCount();
+    };
+
+    // Each pause is many times the worker's 20 ms frame, so it has gone
+    // round its loop plenty of times in each state.
+    int atStart = waitForCount(1);
+    std::this_thread::sleep_for(300ms);
+    int whileReceiving = rxThread->getRxStepResetCount();
+    g_tx.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(300ms);
+    int whileTransmitting = rxThread->getRxStepResetCount();
+    g_tx.store(false, std::memory_order_release);
+    int afterResuming = waitForCount(2);
+    std::this_thread::sleep_for(300ms);
+    int settled = rxThread->getRxStepResetCount();
+
+    rxThread->stop();
+    rxThread.reset();
+    delete cbData.infifo1;
+    delete cbData.outfifo1;
+    delete cbData.infifo2;
+    delete cbData.outfifo2;
+    rade_text_destroy(radeText);
+    rade_close(rade);
+    rade_speech_dec_close(speechDec);
+    rade_speech_enc_close(speechEnc);
+
+    bool result = atStart == 1 && whileReceiving == 1 && whileTransmitting == 1 &&
+                  afterResuming == 2 && settled == 2;
+    if (!result)
+    {
+        std::cerr << "[resets: " << atStart << " at start, " << whileReceiving << " while receiving, "
+                  << whileTransmitting << " while transmitting, " << afterResuming << " on resuming, "
+                  << settled << " after]...";
+    }
+    return result;
+}
+
 int main()
 {
     rade_initialize();
     TEST_CASE(secondTransmissionStartsClean);
     TEST_CASE(threadGuardsStopOnHelperAndFullOutputFifo);
     TEST_CASE(gettersAnswerBeforeTheTransmitStepExists);
+    TEST_CASE(rxResetsWhenResumingAfterTransmit);
     rade_finalize();
     return 0;
 }

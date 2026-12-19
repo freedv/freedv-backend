@@ -168,6 +168,7 @@ void* MinimalTxRxThread::Entry()
     if (rxStep_ != nullptr)
     {
         rxStep_->reset();
+        rxStepResets_.fetch_add(1, std::memory_order_acq_rel);
     }
 
     while (m_run.load(std::memory_order_acquire))
@@ -429,6 +430,7 @@ void MinimalTxRxThread::rxProcessing_(IRealtimeHelper* helper) noexcept
         if (rxStep_ != nullptr)
         {
             rxStep_->reset();
+            rxStepResets_.fetch_add(1, std::memory_order_acq_rel);
         }
     }
 

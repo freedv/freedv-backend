@@ -53,12 +53,19 @@ static void bits_to_bpsk(const std::array<uint8_t,112>& bits, float syms[112])
     }
 }
 
-// Add AWGN; return actual per-symbol noise variance used
+// Add AWGN; return actual per-symbol noise variance used. Box-Muller on
+// mt19937 rather than std::normal_distribution, which each standard library
+// implements differently, so the counts checked below are the same on every
+// platform.
 static float add_noise(float syms[112], float sigma, std::mt19937& rng)
 {
-    std::normal_distribution<float> nd(0.0f, sigma);
-    for (int k = 0; k < 112; k++) {
-        syms[k] += nd(rng);
+    const double twoPi = 6.283185307179586;
+    for (int k = 0; k < 112; k += 2) {
+        double u1 = ((double)rng() + 1.0) / 4294967297.0; // (0, 1]
+        double u2 = (double)rng() / 4294967296.0;         // [0, 1)
+        double r = sigma * std::sqrt(-2.0 * std::log(u1));
+        syms[k] += (float)(r * std::cos(twoPi * u2));
+        syms[k + 1] += (float)(r * std::sin(twoPi * u2));
     }
     return sigma * sigma;
 }
@@ -120,9 +127,10 @@ int main()
     float waterfall_fer01 = NAN;  // lowest Eb/N0 with FER <= 0.01
 
     // The one point that's checked, so a loss of sensitivity fails rather
-    // than just printing a worse waterfall. When written, FER was 0.178 at
-    // -1 dB, 0.038 at 0 dB and 0.004 at +1 dB, so this fails on a loss of
-    // about 1 dB; at 500 frames 0.10 is ~7 standard deviations above 0.038.
+    // than just printing a worse waterfall. When written, FER was 0.180 at
+    // -1 dB, 0.036 at 0 dB and 0.006 at +1 dB (the same on every platform:
+    // see add_noise()), so this fails on a loss of about 1 dB; at 500 frames
+    // 0.10 is ~7 standard deviations above 0.036.
     constexpr float GATE_EBN0_DB = 0.0f;
     constexpr float GATE_MAX_FER = 0.10f;
     float gate_fer = NAN;
@@ -408,7 +416,8 @@ int main()
             auto res = ldpc_decode(syms, amplitudes, 25.0f, /*max_iter=*/5);
             printf("max_iter=5 high-noise: converged=%s iterations=%d\n",
                    res.converged?"YES":"NO", res.iterations);
-            ok &= (res.iterations <= 5);
+            // It gives up after exactly max_iter iterations.
+            ok &= !res.converged && res.iterations == 5;
         }
         printf("max_iter: %s\n\n", ok ? "PASS" : "FAIL");
         success &= ok;

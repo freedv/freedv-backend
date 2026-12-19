@@ -43,6 +43,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -116,19 +117,12 @@ static int symbolsNeededFor(const char* callsign)
     return CODEWORD_SYMS * (numBlocks + 1) + SWEEP_MARGIN;
 }
 
-// Add Gaussian noise to a float symbol array.
+// Add Gaussian noise to a float symbol array: the same numbers on every
+// platform, so every test's counts are too. (std::normal_distribution is left
+// to each standard library -- libstdc++, libc++ and MSVC all differ -- while
+// mt19937's output is fixed by the standard.) Box-Muller on top of it, in
+// double.
 static void addNoiseToSyms(std::vector<float>& syms, float sigma, std::mt19937& rng)
-{
-    std::normal_distribution<float> nd(0.0f, sigma);
-    for (auto& s : syms)
-        s += nd(rng);
-}
-
-// Like addNoiseToSyms(), but the same numbers on every platform:
-// std::normal_distribution is left to each standard library (libstdc++,
-// libc++ and MSVC all differ), while mt19937's output is fixed by the
-// standard. Box-Muller on top of it, in double.
-static void addPortableNoiseToSyms(std::vector<float>& syms, float sigma, std::mt19937& rng)
 {
     const double twoPi = 6.283185307179586;
     for (size_t i = 0; i < syms.size(); i += 2)
@@ -178,11 +172,74 @@ static bool roundTrip(const char* callsign, float sigma = 0.0f, unsigned seed = 
     rade_text_destroy(tx);
     rade_text_destroy(rx);
 
-    if (state.callCount < 1) return false;
+    if (state.callCount != 1) return false;
     for (auto& r : state.allReceived) {
         if (r != callsign) return false;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Reference encoder: builds one block's on-air BPSK symbols independently
+// of rade_text, from the documented layout, so tests can pin the format and
+// send blocks the encoder never would (e.g. a wrong CRC).
+// Payload (56 bits, LSB first per field): [CRC-8 | last_block | block_index
+// (2) | 8 characters packed base 38 (42) | reserved (3)] -> LDPC(112,56) ->
+// bit interleave (b = 37 over 112 bits) -> BPSK (0 -> +1, 1 -> -1).
+// The CRC (poly 0x1D) covers the framing byte (block_index | last_block<<2)
+// followed by the 8 character codes.
+static uint8_t referenceBlockCrc(const uint8_t chars[8], int blockIndex, bool lastBlock)
+{
+    uint8_t buf[9];
+    buf[0] = (uint8_t)(blockIndex | (lastBlock ? 0x4 : 0));
+    memcpy(&buf[1], chars, 8);
+    uint8_t crc = 0;
+    for (uint8_t byte : buf) {
+        crc ^= byte;
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x1D) : (uint8_t)(crc << 1);
+    }
+    return crc;
+}
+
+static std::vector<float> referenceBlock(const uint8_t chars[8], int blockIndex, bool lastBlock, uint8_t crc)
+{
+    uint64_t packed = 0;
+    for (int i = 0; i < 8; i++)
+        packed = packed * 38 + chars[i];
+
+    std::array<uint8_t, 56> info{};
+    for (int i = 0; i < 8; i++) info[i] = (crc >> i) & 1;
+    info[8] = lastBlock ? 1 : 0;
+    for (int i = 0; i < 2; i++) info[9 + i] = (blockIndex >> i) & 1;
+    for (int i = 0; i < 42; i++) info[11 + i] = (packed >> i) & 1;
+    auto codeword = ldpc_encode(info);
+
+    std::vector<float> syms(CODEWORD_SYMS);
+    for (int i = 0; i < CODEWORD_SYMS; i++)
+        syms[(37 * i) % CODEWORD_SYMS] = codeword[i] ? -1.0f : 1.0f;
+    return syms;
+}
+
+// Character code in the 38-symbol alphabet ('0'-'9' -> 1-10, 'A'-'Z' -> 11-36, '/' -> 37).
+static uint8_t otaCode(char c)
+{
+    if (c >= '0' && c <= '9') return (uint8_t)(c - '0' + 1);
+    if (c == '/') return 37;
+    return (uint8_t)(c - 'A' + 11);
+}
+
+// Streams `syms` repeatedly (as the transmitter does) into a fresh receiver.
+static RxState receiveRepeated(const std::vector<float>& syms, int totalSyms)
+{
+    rade_text_t rx = rade_text_create();
+    rade_text_enable_stats_output(rx, 0);
+    RxState state;
+    rade_text_set_rx_callback(rx, onTextRx, &state);
+    for (int i = 0; i < totalSyms; i++)
+        rade_text_rx_symbol(rx, syms[i % syms.size()]);
+    rade_text_destroy(rx);
+    return state;
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +296,7 @@ static bool test2_lowercase_normalized()
         auto syms = pullSymbols(tx, SWEEP_COMPLETE_SYMS);
         for (float s : syms) rade_text_rx_symbol(rx, s);
 
-        bool passed = (state.callCount >= 1 && state.received == c.expected);
+        bool passed = (state.callCount == 1 && state.received == c.expected);
         printf("  '%s' -> '%s' (expected '%s')  %s\n",
                c.input, state.received.c_str(), c.expected, passed ? "PASS" : "FAIL");
         ok &= passed;
@@ -344,7 +401,9 @@ static bool test4_crc_blocks_wrong_callsign()
 
 // ---------------------------------------------------------------------------
 // Test 5: Encode/decode consistency - generate then receive without touching
-//         symbols must always fire the callback with the original callsign
+//         symbols must always fire the callback with the original callsign,
+//         exactly once, wherever in the cycle the receiver joins (a fresh
+//         receiver each time; all of these are one block).
 // ---------------------------------------------------------------------------
 static bool test5_idempotent_generate_receive()
 {
@@ -354,11 +413,21 @@ static bool test5_idempotent_generate_receive()
     bool ok = true;
 
     for (const char* cs : callsigns) {
-        for (int repeat = 0; repeat < 3; repeat++) {
-            // Re-create objects each time to exercise fresh state.
-            bool passed = roundTrip(cs);
+        rade_text_t tx = rade_text_create();
+        rade_text_enable_stats_output(tx, 0);
+        rade_text_generate_tx_string(tx, cs, (int)strlen(cs));
+        auto cycle = pullSymbols(tx, CODEWORD_SYMS);
+        rade_text_destroy(tx);
+
+        for (int join : {0, 37, 75}) {
+            std::vector<float> syms(CODEWORD_SYMS);
+            for (int i = 0; i < CODEWORD_SYMS; i++)
+                syms[i] = cycle[(i + join) % CODEWORD_SYMS];
+            RxState state = receiveRepeated(syms, SWEEP_COMPLETE_SYMS);
+            bool passed = state.callCount == 1 && state.received == cs;
             if (!passed) {
-                printf("  FAIL callsign='%s' repeat=%d\n", cs, repeat);
+                printf("  FAIL callsign='%s' join=%d callCount=%d received='%s'\n",
+                       cs, join, state.callCount, state.received.c_str());
                 ok = false;
             }
         }
@@ -701,7 +770,7 @@ static bool test12_sigma07_no_false_positive()
 // decode almost always fails. As with Test 12, a small residual chance of a
 // wrong-callsign delivery is an accepted tradeoff of the exhaustive rotation
 // search's faster acquisition at extreme noise (see comment above Test 12);
-// a MAX_WRONG_RATIO ceiling is used rather than requiring exactly zero.
+// a ceiling on wrong deliveries is used rather than requiring exactly zero.
 // At sigma 1.5 and 2.0 nothing decodes at all, so there the test can only
 // show that nothing wrong got through; Test 12's floor on correct decodes is
 // what shows the receiver isn't simply broken.
@@ -710,26 +779,33 @@ static bool test13_high_noise_no_false_positive()
 {
     printf("=== Test 13: sigma=1.0/1.5/2.0 - beyond limit, wrong-callsign rate stays low ===\n");
 
-    struct { float sigma; const char* label; } levels[] = {
-        {1.0f, "1.0 (~0 dB)"},
-        {1.5f, "1.5 (~-3 dB)"},
-        {2.0f, "2.0 (~-6 dB)"},
+    // Wrong deliveries are limited as a share of trials rather than of
+    // callbacks, so the limit still means something at the levels where
+    // nothing decodes. sigma 1.0 also has a floor on correct decodes (16 of
+    // 100 when written; the noise is portable, so that's the count on every
+    // platform), so that level at least can't pass by the decoder not working.
+    struct { float sigma; const char* label; int minCorrect; } levels[] = {
+        {1.0f, "1.0 (~0 dB)",  8},
+        {1.5f, "1.5 (~-3 dB)", 0},
+        {2.0f, "2.0 (~-6 dB)", 0},
     };
     const char* callsigns[] = {"K6AQ", "W1AW", "VK2TGP", "AA0ZZ", "N0CALL"};
-    constexpr float MAX_WRONG_RATIO = 0.15f; // accepted residual: <=15% of callbacks wrong
+    constexpr int TRIALS = 20;
+    constexpr int TOTAL = (int)(sizeof(callsigns) / sizeof(callsigns[0])) * TRIALS;
+    constexpr int MAX_WRONG = TOTAL / 20; // accepted residual: <=5% of trials wrong
 
     bool ok = true;
     for (auto& lv : levels) {
         int wrong = 0, cb = 0, pass = 0;
         for (const char* cs : callsigns) {
-            auto r = noiseTrials(cs, lv.sigma, 20, 5000u);
+            auto r = noiseTrials(cs, lv.sigma, TRIALS, 5000u);
             wrong += r.cb_wrong;
             cb    += r.cb_any;
             pass  += r.correct;
         }
-        bool level_ok = (cb == 0) || ((float)wrong / cb <= MAX_WRONG_RATIO);
-        printf("  sigma=%-12s  correct=%d  cb_any=%d  cb_wrong=%d  %s\n",
-               lv.label, pass, cb, wrong, level_ok ? "PASS" : "FAIL");
+        bool level_ok = wrong <= MAX_WRONG && pass >= lv.minCorrect;
+        printf("  sigma=%-12s  correct=%d (need >= %d)  cb_any=%d  cb_wrong=%d (max %d)  %s\n",
+               lv.label, pass, lv.minCorrect, cb, wrong, MAX_WRONG, level_ok ? "PASS" : "FAIL");
         ok &= level_ok;
     }
     printf("High-noise wrong-callsign rate: %s\n\n", ok ? "PASS" : "FAIL");
@@ -818,7 +894,7 @@ static bool test15_rotated_first_shot()
         // successful decode" callback policy, not a failure, so this
         // checks "at least one delivery, all of them correct" rather than
         // requiring exactly one.
-        bool passed = (state.callCount >= 1);
+        bool passed = (state.callCount == 1);
         for (auto& r : state.allReceived) {
             if (r != cs) passed = false;
         }
@@ -873,7 +949,7 @@ static bool test16_multi_block_compound_callsigns()
         auto syms = pullSymbols(tx, totalSyms);
         for (float s : syms) rade_text_rx_symbol(rx, s);
 
-        bool passed = (state.callCount >= 1);
+        bool passed = (state.callCount == 1);
         for (auto& r : state.allReceived) {
             if (r != expected) passed = false;
         }
@@ -932,7 +1008,7 @@ static bool test17_multi_block_mid_cycle_join()
 
         for (float s : rotatedSyms) rade_text_rx_symbol(rx, s);
 
-        bool passed = (state.callCount >= 1);
+        bool passed = (state.callCount == 1);
         for (auto& r : state.allReceived) {
             if (r != cs) passed = false;
         }
@@ -961,8 +1037,8 @@ static bool test17_multi_block_mid_cycle_join()
 // rade_text_enable_rx_combining(0) really turns combining off, and that
 // combining is what decodes the rest.
 //
-// The noise is addPortableNoiseToSyms(), so the counts are the same on every
-// platform. Measured: 10 of 10 with combining, 10 of 10 with confirmation,
+// The noise is portable (addNoiseToSyms()), so the counts are the same on
+// every platform. Measured: 10 of 10 with combining, 10 of 10 with confirmation,
 // 2 of 10 without; the limits below leave a couple of trials' room.
 // ---------------------------------------------------------------------------
 static bool test18_rx_combining_low_snr()
@@ -986,7 +1062,7 @@ static bool test18_rx_combining_low_snr()
         std::vector<float> syms(CODEWORD_SYMS * CYCLES);
         for (int i = 0; i < (int)syms.size(); i++)
             syms[i] = clean[(i + 37 * t) % CODEWORD_SYMS]; // vary join point
-        addPortableNoiseToSyms(syms, sigma, rng);
+        addNoiseToSyms(syms, sigma, rng);
 
         // 0 = no combining, 1 = combining, 2 = combining + confirmation filter
         for (int combine = 0; combine <= 2; combine++)
@@ -1064,69 +1140,6 @@ static bool test19_rx_reset()
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// Reference encoder: builds one block's on-air BPSK symbols independently
-// of rade_text, from the documented layout, so tests can pin the format and
-// send blocks the encoder never would (e.g. a wrong CRC).
-// Payload (56 bits, LSB first per field): [CRC-8 | last_block | block_index
-// (2) | 8 characters packed base 38 (42) | reserved (3)] -> LDPC(112,56) ->
-// bit interleave (b = 37 over 112 bits) -> BPSK (0 -> +1, 1 -> -1).
-// The CRC (poly 0x1D) covers the framing byte (block_index | last_block<<2)
-// followed by the 8 character codes.
-// ---------------------------------------------------------------------------
-static uint8_t referenceBlockCrc(const uint8_t chars[8], int blockIndex, bool lastBlock)
-{
-    uint8_t buf[9];
-    buf[0] = (uint8_t)(blockIndex | (lastBlock ? 0x4 : 0));
-    memcpy(&buf[1], chars, 8);
-    uint8_t crc = 0;
-    for (uint8_t byte : buf) {
-        crc ^= byte;
-        for (int bit = 0; bit < 8; bit++)
-            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x1D) : (uint8_t)(crc << 1);
-    }
-    return crc;
-}
-
-static std::vector<float> referenceBlock(const uint8_t chars[8], int blockIndex, bool lastBlock, uint8_t crc)
-{
-    uint64_t packed = 0;
-    for (int i = 0; i < 8; i++)
-        packed = packed * 38 + chars[i];
-
-    std::array<uint8_t, 56> info{};
-    for (int i = 0; i < 8; i++) info[i] = (crc >> i) & 1;
-    info[8] = lastBlock ? 1 : 0;
-    for (int i = 0; i < 2; i++) info[9 + i] = (blockIndex >> i) & 1;
-    for (int i = 0; i < 42; i++) info[11 + i] = (packed >> i) & 1;
-    auto codeword = ldpc_encode(info);
-
-    std::vector<float> syms(CODEWORD_SYMS);
-    for (int i = 0; i < CODEWORD_SYMS; i++)
-        syms[(37 * i) % CODEWORD_SYMS] = codeword[i] ? -1.0f : 1.0f;
-    return syms;
-}
-
-// Character code in the 38-symbol alphabet ('0'-'9' -> 1-10, 'A'-'Z' -> 11-36, '/' -> 37).
-static uint8_t otaCode(char c)
-{
-    if (c >= '0' && c <= '9') return (uint8_t)(c - '0' + 1);
-    if (c == '/') return 37;
-    return (uint8_t)(c - 'A' + 11);
-}
-
-// Streams `syms` repeatedly (as the transmitter does) into a fresh receiver.
-static RxState receiveRepeated(const std::vector<float>& syms, int totalSyms)
-{
-    rade_text_t rx = rade_text_create();
-    rade_text_enable_stats_output(rx, 0);
-    RxState state;
-    rade_text_set_rx_callback(rx, onTextRx, &state);
-    for (int i = 0; i < totalSyms; i++)
-        rade_text_rx_symbol(rx, syms[i % syms.size()]);
-    rade_text_destroy(rx);
-    return state;
-}
 
 // ---------------------------------------------------------------------------
 // Test 20: the encoder's on-air format matches the reference encoder, so
@@ -1147,7 +1160,7 @@ static bool test20_on_air_format()
 
     bool ok = got == expected;
     RxState state = receiveRepeated(expected, SWEEP_COMPLETE_SYMS);
-    ok &= state.callCount >= 1 && state.received == "K6AQ";
+    ok &= state.callCount == 1 && state.received == "K6AQ";
 
     printf("On-air format: %s\n\n", ok ? "PASS" : "FAIL");
     return ok;
@@ -1195,7 +1208,7 @@ static bool test22_unencodable_characters_skipped()
     rade_text_destroy(tx);
     RxState state = receiveRepeated(syms, SWEEP_COMPLETE_SYMS);
 
-    bool ok = state.callCount >= 1 && state.received == "K6AQ";
+    bool ok = state.callCount == 1 && state.received == "K6AQ";
     printf("Received '%s' (%d callbacks)\n", state.received.c_str(), state.callCount);
     printf("Unencodable characters skipped: %s\n\n", ok ? "PASS" : "FAIL");
     return ok;
@@ -1215,7 +1228,7 @@ static bool test23_empty_callsign()
     rade_text_destroy(tx);
     RxState state = receiveRepeated(syms, SWEEP_COMPLETE_SYMS);
 
-    bool ok = state.callCount >= 1 && state.received.empty();
+    bool ok = state.callCount == 1 && state.received.empty();
     printf("Received '%s' (%d callbacks)\n", state.received.c_str(), state.callCount);
     printf("Empty callsign: %s\n\n", ok ? "PASS" : "FAIL");
     return ok;
@@ -1239,7 +1252,7 @@ static bool test24_string_shorter_than_strlength()
     rade_text_destroy(tx);
 
     RxState state = receiveRepeated(syms, SWEEP_COMPLETE_SYMS);
-    bool ok = state.callCount >= 1 && state.received == "AB";
+    bool ok = state.callCount == 1 && state.received == "AB";
     printf("Received '%s' (%d callbacks): %s\n\n", state.received.c_str(), state.callCount,
            ok ? "PASS" : "FAIL");
     return ok;
@@ -1248,6 +1261,10 @@ static bool test24_string_shorter_than_strlength()
 // ---------------------------------------------------------------------------
 // Test 25: a valid message arrives on an instance that never had a rx
 //          callback set: it is decoded but nothing is reported
+//
+// The callback-less receiver is then given a callback and fed one more cycle,
+// which it must deliver exactly once: so it neither fell over nor held on to
+// the earlier decode to report late.
 // ---------------------------------------------------------------------------
 static bool test25_valid_message_without_rx_callback()
 {
@@ -1256,23 +1273,31 @@ static bool test25_valid_message_without_rx_callback()
     rade_text_t tx = rade_text_create();
     rade_text_enable_stats_output(tx, 0);
     rade_text_generate_tx_string(tx, "K6AQ", 4);
-    auto syms = pullSymbols(tx, SWEEP_COMPLETE_SYMS);
+    auto syms = pullSymbols(tx, SWEEP_COMPLETE_SYMS + CODEWORD_SYMS);
     rade_text_destroy(tx);
 
     // Same symbols through a normal receiver, to prove they are decodable.
     RxState state = receiveRepeated(syms, SWEEP_COMPLETE_SYMS);
-    bool decoded = state.callCount >= 1 && state.received == "K6AQ";
+    bool decoded = state.callCount == 1 && state.received == "K6AQ";
 
-    // A receiver without a callback must swallow them silently.
+    // A receiver without a callback must swallow them silently...
     rade_text_t rx = rade_text_create();
     rade_text_enable_stats_output(rx, 0);
     for (int i = 0; i < SWEEP_COMPLETE_SYMS; i++)
         rade_text_rx_symbol(rx, syms[i]);
-    rade_text_destroy(rx);
 
-    printf("Callback receiver: '%s' (%d callbacks); callback-less receiver: silent: %s\n\n",
-           state.received.c_str(), state.callCount, decoded ? "PASS" : "FAIL");
-    return decoded;
+    // ...and report the next cycle once it has one.
+    RxState later;
+    rade_text_set_rx_callback(rx, onTextRx, &later);
+    for (int i = SWEEP_COMPLETE_SYMS; i < (int)syms.size(); i++)
+        rade_text_rx_symbol(rx, syms[i]);
+    rade_text_destroy(rx);
+    bool laterOk = later.callCount == 1 && later.received == "K6AQ";
+
+    printf("Callback receiver: '%s' (%d callbacks); callback-less receiver, then given one: '%s' (%d callbacks): %s\n\n",
+           state.received.c_str(), state.callCount, later.received.c_str(), later.callCount,
+           decoded && laterOk ? "PASS" : "FAIL");
+    return decoded && laterOk;
 }
 
 // ---------------------------------------------------------------------------
@@ -1294,7 +1319,7 @@ static bool test26_negative_strlength()
         rade_text_destroy(tx);
 
         RxState state = receiveRepeated(syms, SWEEP_COMPLETE_SYMS);
-        bool passed = state.callCount >= 1 && state.received.empty();
+        bool passed = state.callCount == 1 && state.received.empty();
         printf("  strlength %d -> '%s' (%d callbacks): %s\n", len, state.received.c_str(),
                state.callCount, passed ? "PASS" : "FAIL");
         ok &= passed;
@@ -1355,7 +1380,7 @@ static bool test27_generate_concurrent_with_decode()
         state.callCount = 0;
         rade_text_rx_reset(rx);
         for (float sym : rxSyms) rade_text_rx_symbol(rx, sym);
-        if (state.callCount < 1) decodeOk = false;
+        if (state.callCount != 1) decodeOk = false;
         for (auto& r : state.allReceived) {
             if (r != rxSideCallsign) decodeOk = false;
         }
@@ -1458,8 +1483,10 @@ static bool test28_set_callback_concurrent_with_decode()
     // reconfig thread is descheduled with only one installed, every decode
     // above goes to that one. Keep decoding (still racing the reconfig thread)
     // until each has had a delivery, so a slow scheduler can't fail the test;
-    // a real pairing bug still shows up as a mismatch.
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    // a real pairing bug still shows up as a mismatch. The limit is only for a
+    // reconfig thread that never runs at all: the loop ends as soon as both
+    // have fired, so it's generous for slow (e.g. sanitizer) builds.
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while ((a.hits.load() == 0 || b.hits.load() == 0) &&
            std::chrono::steady_clock::now() < deadline)
         decodeOnce();
@@ -1541,12 +1568,18 @@ static bool test29_generate_concurrent_with_tx_stream()
     }
     ulog_set_level(LOG_TRACE);
 
-    bool ok = streamed > 0 && state.callCount >= 1;
+    // The stream resumes wherever the TX cursor was left, so the message can
+    // come round twice: nothing decodes before the window fills at
+    // CODEWORD_SYMS, and it's delivered at most once a cycle after that.
+    // (What this test is for -- the TX side racing -- is TSan's to find;
+    // `streamed` is just reported.)
+    const int maxCalls = (needed - CODEWORD_SYMS) / CODEWORD_SYMS + 1;
+    bool ok = state.callCount >= 1 && state.callCount <= maxCalls;
     for (auto& r : state.allReceived) {
         if (r != callsigns[0]) ok = false;
     }
-    printf("Streamed %d symbols during the switches; afterwards '%s' (%d callbacks): %s\n\n",
-           streamed, state.received.c_str(), state.callCount, ok ? "PASS" : "FAIL");
+    printf("Streamed %d symbols during the switches; afterwards '%s' (%d callbacks, 1 to %d allowed): %s\n\n",
+           streamed, state.received.c_str(), state.callCount, maxCalls, ok ? "PASS" : "FAIL");
 
     rade_text_destroy(tx);
     rade_text_destroy(rx);
@@ -1659,8 +1692,8 @@ static bool test30_block_aligned_during_sweep()
 // round). Half of all the runs must make it. (A net slip beyond
 // RADE_TEXT_SLIP_MAX isn't followed, and decays out as before.)
 //
-// The noise is addPortableNoiseToSyms(), so the counts are the same on every
-// platform. Measured: 32 of 40 with the slip tracking, 12 without. Each run
+// The noise is portable (addNoiseToSyms()), so the counts are the same on
+// every platform. Measured: 32 of 40 with the slip tracking, 12 without. Each run
 // costs an LDPC decode or so per symbol per accumulator, hence few seeds and
 // no more symbols than needed: this is among the slowest tests here,
 // especially under the sanitizers.
@@ -1723,7 +1756,7 @@ static bool test31_combining_survives_slip()
                     syms.push_back(clean[pos++ % cycleLen]);
                 }
                 std::mt19937 rng(3100 + seed);
-                addPortableNoiseToSyms(syms, sigma, rng);
+                addNoiseToSyms(syms, sigma, rng);
 
                 rade_text_t rx = rade_text_create();
                 rade_text_enable_stats_output(rx, 0);
@@ -1806,7 +1839,7 @@ static bool test32_combining_follows_message_change()
         pos = (seed * 53) % lenAfter;
         for (int i = 0; i < POST_CYCLES * lenAfter; i++) syms.push_back(cleanAfter[pos++ % lenAfter]);
         std::mt19937 rng(5100 + seed);
-        addPortableNoiseToSyms(syms, sigma, rng);
+        addNoiseToSyms(syms, sigma, rng);
 
         rade_text_t rx = rade_text_create();
         rade_text_enable_stats_output(rx, 0);
@@ -1830,6 +1863,151 @@ static bool test32_combining_follows_message_change()
            before, after, sigma, POST_CYCLES, got, SEEDS, wrong, passed ? "PASS" : "FAIL");
     printf("Combining across a change of message: %s\n\n", passed ? "PASS" : "FAIL");
     return passed;
+}
+
+// ---------------------------------------------------------------------------
+// Test 33: combine-confirm withholds a combined-only decode, and its window
+//          expires.
+//
+// With rade_text_enable_rx_combine_confirm() on, a block that only a
+// combining accumulator decoded is held until the same block decodes again a
+// whole number of codewords later, within RADE_TEXT_COMBINE_CONFIRM_WINDOW
+// symbols. Three receivers get the same noisy one-block stream at sigma 1.2,
+// where a single copy rarely decodes: raw only, combining, and combining with
+// confirmation. Where the combining receiver's first delivery was combined-
+// only (the raw receiver didn't decode at that symbol -- the receivers have
+// seen identical symbols, so the raw windows match):
+//
+//   * withheld: the confirming receiver delivers nothing until at least a
+//     codeword later;
+//   * expiry: the stream is cut just after that decode, nine cycles of noise
+//     alone (longer than the window, and a whole number of cycles, so the
+//     alignment is kept) go in, and the signal resumes. At the first
+//     combined-only decode after the gap, the confirming receiver must not
+//     deliver: the decode it holds is aligned with it but too old.
+//
+// Only trials where the first delivery was combined-only (and for expiry,
+// where nothing was delivered during the gap) can show either, so a floor on
+// how many did is required too. The noise is portable, so the counts are the
+// same on every platform.
+// ---------------------------------------------------------------------------
+struct TimedRxState {
+    const int* now = nullptr;
+    std::vector<int> times;
+};
+
+static void onTimedTextRx(rade_text_t, const char*, int, void* state)
+{
+    auto* s = reinterpret_cast<TimedRxState*>(state);
+    s->times.push_back(*s->now);
+}
+
+// Feeds `syms` to a fresh receiver set up as asked and returns the symbol
+// index of each delivery.
+static std::vector<int> timedDeliveries(const std::vector<float>& syms, bool combine, bool confirm)
+{
+    rade_text_t rx = rade_text_create();
+    rade_text_enable_stats_output(rx, 0);
+    rade_text_enable_rx_combining(rx, combine ? 1 : 0);
+    rade_text_enable_rx_combine_confirm(rx, confirm ? 1 : 0);
+    int now = 0;
+    TimedRxState state;
+    state.now = &now;
+    rade_text_set_rx_callback(rx, onTimedTextRx, &state);
+    for (now = 0; now < (int)syms.size(); now++)
+        rade_text_rx_symbol(rx, syms[now]);
+    rade_text_destroy(rx);
+    return state.times;
+}
+
+static bool deliveredAt(const std::vector<int>& times, int t)
+{
+    return std::find(times.begin(), times.end(), t) != times.end();
+}
+
+static bool test33_combine_confirm_withholds_and_expires()
+{
+    printf("=== Test 33: combine-confirm withholds a combined-only decode, and expires ===\n");
+
+    // As RADE_TEXT_COMBINE_CONFIRM_WINDOW in rade_text.cpp (2 x 4 blocks).
+    constexpr int CONFIRM_WINDOW = 2 * 4 * CODEWORD_SYMS;
+    constexpr int GAP_CYCLES = CONFIRM_WINDOW / CODEWORD_SYMS + 1;
+    const char* callsign = "KG6AOV";
+    const float sigma = 1.2f;
+    const int TRIALS = 6;
+    const int CYCLES = 12;
+
+    rade_text_t tx = rade_text_create();
+    rade_text_generate_tx_string(tx, callsign, (int)strlen(callsign));
+    auto clean = pullSymbols(tx, CODEWORD_SYMS);
+    rade_text_destroy(tx);
+
+    auto noisyStream = [&](int cycles, int join, unsigned seed) {
+        std::vector<float> syms(CODEWORD_SYMS * cycles);
+        for (int i = 0; i < (int)syms.size(); i++)
+            syms[i] = clean[(i + join) % CODEWORD_SYMS];
+        std::mt19937 rng(seed);
+        addNoiseToSyms(syms, sigma, rng);
+        return syms;
+    };
+
+    int withheldChecked = 0, withheldOk = 0, expiryChecked = 0, expiryOk = 0;
+    for (int t = 0; t < TRIALS; t++)
+    {
+        const int join = 37 * t;
+        auto syms = noisyStream(CYCLES, join, 3300 + t);
+        auto raw = timedDeliveries(syms, false, false);
+        auto comb = timedDeliveries(syms, true, false);
+        auto conf = timedDeliveries(syms, true, true);
+        if (comb.empty() || deliveredAt(raw, comb[0]))
+            continue; // the first delivery wasn't combined-only
+        const int tc = comb[0];
+
+        withheldChecked++;
+        bool withheld = conf.empty() || conf[0] >= tc + CODEWORD_SYMS;
+        withheldOk += withheld;
+
+        // Cut after tc, then GAP_CYCLES of noise alone, then the signal again
+        // (picking up where it would have been, so still aligned).
+        std::vector<float> cut(syms.begin(), syms.begin() + tc + 1);
+        const int gapStart = (int)cut.size();
+        const int gapLen = GAP_CYCLES * CODEWORD_SYMS;
+        std::vector<float> gap(gapLen, 0.0f);
+        std::mt19937 gapRng(4400 + t);
+        addNoiseToSyms(gap, sigma, gapRng);
+        cut.insert(cut.end(), gap.begin(), gap.end());
+        auto resumed = noisyStream(CYCLES, join + tc + 1, 5500 + t);
+        cut.insert(cut.end(), resumed.begin(), resumed.end());
+
+        auto raw2 = timedDeliveries(cut, false, false);
+        auto comb2 = timedDeliveries(cut, true, false);
+        auto conf2 = timedDeliveries(cut, true, true);
+        int t1 = -1;
+        bool deliveredInGap = false;
+        for (int d : comb2) {
+            if (d > tc && d < gapStart + gapLen) deliveredInGap = true;
+            else if (d >= gapStart + gapLen) { t1 = d; break; }
+        }
+        if (deliveredInGap || t1 < 0 || deliveredAt(raw2, t1))
+            continue;
+
+        expiryChecked++;
+        bool expired = !deliveredAt(conf2, t1);
+        expiryOk += expired;
+        if (!withheld || !expired)
+            printf("  trial %d: combined-only decode at %d; confirm's first delivery %d; after the gap %d, confirm %s\n",
+                   t, tc, conf.empty() ? -1 : conf[0], t1, expired ? "waited" : "delivered");
+    }
+
+    // Measured when written: all 6 trials could check both, and all passed.
+    // Without the confirmation step none is withheld; without the window
+    // limit none expires.
+    bool ok = withheldChecked >= 4 && withheldOk == withheldChecked &&
+              expiryChecked >= 3 && expiryOk == expiryChecked;
+    printf("  withheld: %d of %d (need >= 4 checked)  expired: %d of %d (need >= 3 checked)\n",
+           withheldOk, withheldChecked, expiryOk, expiryChecked);
+    printf("Combine-confirm withholds and expires: %s\n\n", ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 int main()
@@ -1868,6 +2046,7 @@ int main()
     success &= test30_block_aligned_during_sweep();
     success &= test31_combining_survives_slip();
     success &= test32_combining_follows_message_change();
+    success &= test33_combine_confirm_withholds_and_expires();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;
