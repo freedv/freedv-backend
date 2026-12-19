@@ -464,12 +464,22 @@ isn't open yet the message is silently lost.
 | Event | Payload | Sent when |
 |---|---|---|
 | `freq_change` | `{"freq": <uint64>, "sideband": <string>}` | `freqChange(frequency)` called; frequency in Hz. Also sent, with the last frequency, when `sidebandChange(sideband)` changes the sideband (an unchanged one sends nothing). `sideband` is `"USB"`, `"LSB"`, or `""` if not known (e.g. no rig control) — always included, so that going back to not knowing is passed on too. Both are cached and replayed on (re)connect. |
-| `tx_report` | `{"mode": <string>, "transmitting": <bool>}` | `transmit(mode, tx)` called, e.g. mode `"RADEV1"`, `"700D"`, `"2020"`. Cached and replayed on (re)connect. |
-| `rx_report` | `{"callsign": <string>, "mode": <string>, "snr": <int>}` | `addReceiveRecord(callsign, mode, frequency, snr)` called. **Note:** the `frequency` parameter is accepted by the C++ API but is *not* included in this payload — frequency context comes from the station's last `freq_change`. |
+| `tx_report` | `{"mode": <string>, "transmitting": <bool>}` | `transmit(mode, tx)` called; `mode` is one of the mode strings below. Cached and replayed on (re)connect. |
+| `rx_report` | `{"callsign": <string>, "mode": <string>, "snr": <int>}` | `addReceiveRecord(callsign, mode, frequency, snr)` called; `mode` is one of the mode strings below. **Note:** the `frequency` parameter is accepted by the C++ API but is *not* included in this payload — frequency context comes from the station's last `freq_change`. |
 | `message_update` | `{"message": <string>}` | `updateMessage(message)` called (free-text status message). Cached and replayed on (re)connect. |
 | `qsy_request` | `{"dest_sid": <string>, "message": <string>, "frequency": <uint64>, "sideband": <string>}` | `requestQSY(sid, frequencyHz, message)` called — ask another connected station (by its `sid`) to move to a frequency, and to the sideband this station has reported (`"USB"`, `"LSB"` or `""`, as in `freq_change`). |
 | `hide_self` | *(none)* | `hideFromView()` / `inAnalogMode(true)` — temporarily hide this station from other clients' rosters (e.g. while operating analog, off-list). |
 | `show_self` | *(none)* | `showOurselves()` / `inAnalogMode(false)` — re-show, then immediately re-sends cached `freq_change`/`tx_report`/`message_update`. |
+
+**`mode` strings** are the same set wherever a mode appears — `tx_report` and `rx_report`
+in both directions (§2.4 and §2.5), the UDP datagram's `mode` field (§3.2) and the CSV
+`mode` column (§4). The valid values are `"RADEV1"`, `"RADEV2"`, `"700D"`, `"700E"`,
+`"1600"`, `"700C"`, `"800XA"`, `"2020"`, and `""` for no mode reported yet: the
+reporter's initial state (`mode_`, default-constructed, in `FreeDVReporter`), which is
+what gets replayed on (re)connect or `show_self` when `transmit()` has never been
+called. Nothing in this codebase validates the string (`transmit()` and
+`addReceiveRecord()` take a `std::string` and pass it through), so the list is what
+clients send rather than something the code rejects anything else for.
 
 On every reconnect, once `connection_successful` fires again, the client automatically
 re-sends its last known frequency and sideband, mode/tx state, and message (or re-sends `hide_self` if
@@ -486,8 +496,8 @@ before invoking the registered callback; a malformed message is silently dropped
 | `connection_successful` | *(none required)* | Auth accepted; server considers this client fully joined. Triggers the client to (re)send its cached state (§2.4). |
 | `new_connection` | `{"sid", "last_update", "callsign", "grid_square", "version", "rx_only": <bool>, "connect_time"}` (all others string) | Another station joined / is now visible. |
 | `remove_connection` | `{"sid", "last_update", "callsign", "grid_square", "version", "rx_only": <bool>}` | A station disconnected or hid itself. (No `connect_time` — always delivered to the app callback as `""`.) |
-| `tx_report` | `{"sid", "last_update", "callsign", "grid_square", "mode", "transmitting": <bool>, "last_tx": <string or null>}` | Another station's TX state changed. Same event *name* as the client→server report but a different shape/direction. |
-| `rx_report` | `{"sid", "last_update", "receiver_callsign", "receiver_grid_square", "callsign", "snr": <int or float>, "mode"}` | Another station reported hearing someone. `receiver_callsign`/`receiver_grid_square` = who heard it; `callsign` = who was heard. |
+| `tx_report` | `{"sid", "last_update", "callsign", "grid_square", "mode", "transmitting": <bool>, "last_tx": <string or null>}` | Another station's TX state changed. Same event *name* as the client→server report but a different shape/direction. `mode` as in §2.4. |
+| `rx_report` | `{"sid", "last_update", "receiver_callsign", "receiver_grid_square", "callsign", "snr": <int or float>, "mode"}` | Another station reported hearing someone. `receiver_callsign`/`receiver_grid_square` = who heard it; `callsign` = who was heard. `mode` as in §2.4. |
 | `freq_change` | `{"sid", "last_update", "callsign", "grid_square", "freq": <uint64>, "sideband"}` | Another station changed frequency or sideband. Delivered to the `FrequencyChangeFn` (`setOnFrequencyChangeFn()`), then — when `sideband` is present — to the `SidebandChangeFn` (`setOnSidebandChangeFn()`) as `IReporter::Sideband` (`USB`, `LSB`, or `UNKNOWN` for `""` or anything else). Servers that predate the sideband don't send it; the `SidebandChangeFn` isn't called then. |
 | `message_update` | `{"sid", "last_update", "message"}` | Another station's free-text status message changed. |
 | `qsy_request` | `{"callsign", "frequency": <uint64>, "message", "sideband"}` | *This* client is being asked (by whoever sent `dest_sid` targeting it) to move to `frequency`, on the requester's `sideband` where given. No `sid` — it's addressed to the recipient directly. Delivered to the `QsyRequestWithSidebandFn` (`setOnQSYRequestWithSidebandFn()`, with the sideband as `IReporter::Sideband`; `UNKNOWN` if missing) if one is set, otherwise to the `QsyRequestFn` (`setOnQSYRequestFn()`). |
@@ -608,7 +618,7 @@ exactly one JSON object as the UDP payload (`UdpReporter::addReceiveRecord()`):
 | `version` | int | Message schema version, currently always `1` (`JSON_MESSAGE_VERSION` in `UdpReporter.h`). Bump expected if the schema changes. |
 | `timestamp` | string | UTC timestamp of the report, ISO-8601 `YYYY-MM-DDTHH:MM:SSZ` (`gmtime_r`/`gmtime_s` then `strftime`, in `UdpReporter::addReceiveRecord()`). |
 | `callsign` | string | The received callsign, exactly as passed to `addReceiveRecord()` (e.g. as decoded via the RADE reliable-text channel in §1, or via another mode's equivalent). |
-| `mode` | string | The FreeDV mode string in use, e.g. `"RADEV1"`, `"700D"`, `"2020"`. |
+| `mode` | string | The FreeDV mode string in use — one of the mode strings (§2.4). |
 | `snr` | int | Signal-to-noise ratio in dB, as a signed byte widened to a JSON integer. |
 | `frequency_hz` | uint | Frequency in Hz, taken directly from the `frequency` argument passed to `addReceiveRecord()` (**not** from a previously-cached `freqChange()` value — see §3.1). |
 | `sideband` | string | The sideband the radio was on, as last given to `sidebandChange()`: `"USB"`, `"LSB"`, or `""` if not known. Added without changing `version`; listeners that don't know it ignore it, as they would any other field they don't know. |
@@ -658,7 +668,7 @@ date,time,callsign,mode,frequency_hz,snr_db,sideband
 | Column | Notes |
 |---|---|
 | `date`, `time` | UTC, `YYYY-MM-DD` and `HH:MM:SS`. |
-| `callsign`, `mode`, `frequency_hz`, `snr_db` | As passed to `addReceiveRecord()`, as for the UDP datagram (§3.2). |
+| `callsign`, `mode`, `frequency_hz`, `snr_db` | As passed to `addReceiveRecord()`, as for the UDP datagram (§3.2); `mode` is one of the mode strings (§2.4). |
 | `sideband` | The sideband the radio was on, as last given to `sidebandChange()`: `USB`, `LSB`, or empty if not known. |
 
 A file started before the `sideband` column was added has a header without it
