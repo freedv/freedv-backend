@@ -645,9 +645,9 @@ static bool test11_sigma05_cliff()
 // ---------------------------------------------------------------------------
 // Test 12: sigma=0.7 - marginal noise; wrong-callsign deliveries must stay rare
 //
-// At this level the LDPC decoder mostly fails to converge (known limitation of
-// the current phi() implementation at high SNR causing BP messages to collapse).
-// Success rate may be low; the CRC layer (plus the uniqueness/fast-convergence
+// This is near the edge of the operating range: most trials still decode (159
+// of 180 when written, against the floor of half below), but enough noise
+// gets through that wrong codewords converge now and then. The CRC layer (plus the uniqueness/fast-convergence
 // gates on the exhaustive rotation search -- see rade_text_rx_symbol()) keeps
 // incorrectly decoded callsigns from reaching the application in all but a
 // small fraction of attempts. That small residual is an accepted tradeoff:
@@ -666,6 +666,11 @@ static bool test12_sigma07_no_false_positive()
     // Test with several callsigns to cover a range of bit patterns.
     const char* callsigns[] = {"K6AQ", "W1AW", "VK2TGP", "N0CALL", "KA1BCD", "W4XYZ567"};
     constexpr float MAX_WRONG_RATIO = 0.05f; // accepted residual: <=5% of callbacks wrong
+    // At least half of the trials must decode, or a receiver that never
+    // delivered anything would pass the wrong-callsign check below. This is
+    // also what shows Test 13's levels, where nothing decodes, aren't passing
+    // because the decoder is broken.
+    constexpr int MIN_CORRECT = (6 * 30) / 2;
     int total_wrong = 0;
     int total_cb    = 0;
     int total_pass  = 0;
@@ -679,9 +684,10 @@ static bool test12_sigma07_no_false_positive()
                cs, r.correct, r.trials, r.cb_any, r.trials, r.cb_wrong);
     }
 
-    bool ok = (total_cb == 0) || ((float)total_wrong / total_cb <= MAX_WRONG_RATIO);
-    printf("Total correct=%d  cb_any=%d  cb_wrong=%d\n",
-           total_pass, total_cb, total_wrong);
+    bool ok = total_pass >= MIN_CORRECT &&
+              (float)total_wrong / total_cb <= MAX_WRONG_RATIO;
+    printf("Total correct=%d (need >= %d)  cb_any=%d  cb_wrong=%d\n",
+           total_pass, MIN_CORRECT, total_cb, total_wrong);
     printf("Wrong-callsign rate at sigma=0.7: %s\n\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -694,6 +700,9 @@ static bool test12_sigma07_no_false_positive()
 // wrong-callsign delivery is an accepted tradeoff of the exhaustive rotation
 // search's faster acquisition at extreme noise (see comment above Test 12);
 // a MAX_WRONG_RATIO ceiling is used rather than requiring exactly zero.
+// At sigma 1.5 and 2.0 nothing decodes at all, so there the test can only
+// show that nothing wrong got through; Test 12's floor on correct decodes is
+// what shows the receiver isn't simply broken.
 // ---------------------------------------------------------------------------
 static bool test13_high_noise_no_false_positive()
 {

@@ -268,8 +268,9 @@ the steady-state gain equals about 5.7 equally weighted copies.
   an accumulator decoded is held until the same block — same index, `last_block` flag and
   characters — decodes again a whole number of codewords later, within
   `RADE_TEXT_COMBINE_CONFIRM_WINDOW` (2 × 448) symbols. That restores the no-combining
-  false-decode rate at the cost of up to ~1 dB and one more codeword of latency near
-  threshold.
+  false-decode rate at the cost of up to ~1 dB and, near threshold, one more cycle of the
+  message of latency: the same block comes round again only once per cycle, so that's one
+  codeword (~4.5 s) per block, ~18 s for a four-block message.
 * The demodulator can insert or drop a data symbol without losing sync (a flip in the
   frame parity it tracks), after which every symbol lands one position off in the
   accumulators. Left alone, the old copies take a few cycles to decay away, and near

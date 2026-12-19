@@ -50,7 +50,7 @@ std::uniform_real_distribution<double> distribution(-0.789, 0.789);
 void OnRadeTextRx(rade_text_t rt, const char* txt_ptr, int length, void* state) 
 {
     log_info("Callsign received: %s, length = %d", txt_ptr, length);
-    testPassed = !strncmp(txt_ptr, "K6AQ", length);
+    testPassed = length == 4 && strncmp(txt_ptr, "K6AQ", 4) == 0;
 }
 
 void addNoise(short* ptr, int size)

@@ -1296,11 +1296,13 @@ void rade_text_generate_tx_string(rade_text_t ptr, const char *str, int strlengt
 
         if (impl->enableStats && block == numBlocks - 1)
         {
-            // Copy floats into memory so we can compare them later (for BER calc).
+            // Copy floats into memory so we can compare them later (for BER
+            // calc). In codeword order, not as interleaved for sending: the
+            // receiver compares them with the symbols after de-interleaving.
             float encoded[LDPC_TOTAL_SIZE_BITS];
             for (int index = 0; index < LDPC_TOTAL_SIZE_BITS; index++)
             {
-                encoded[index] = txText[block][index] ? -1.0f : 1.0f;
+                encoded[index] = tmpbits[index] ? -1.0f : 1.0f;
             }
             lastEncodedLock.lock();
             memcpy(LastEncodedLDPC, encoded, sizeof(encoded));
