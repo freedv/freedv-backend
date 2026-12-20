@@ -44,20 +44,26 @@
 bool testPassed = false;
 #include "pipeline_globals.h"
 
-std::default_random_engine generator;
-std::uniform_real_distribution<double> distribution(-0.789, 0.789);
+// mt19937 with a fixed seed and its own uniform mapping, rather than
+// std::default_random_engine and std::uniform_real_distribution, which each
+// standard library implements differently: the same noise on every platform.
+std::mt19937 generator(1);
+static double uniformNoise()
+{
+    return -0.789 + 1.578 * ((double)generator() / 4294967296.0);
+}
 
 void OnRadeTextRx(rade_text_t rt, const char* txt_ptr, int length, void* state) 
 {
     log_info("Callsign received: %s, length = %d", txt_ptr, length);
-    testPassed = !strncmp(txt_ptr, "K6AQ", length);
+    testPassed = length == 4 && strncmp(txt_ptr, "K6AQ", 4) == 0;
 }
 
 void addNoise(short* ptr, int size)
 {
     for (int i = 0; i < size; i++)
     {
-        double noise = 16384 * distribution(generator);
+        double noise = 16384 * uniformNoise();
         noise = (noise + (double)ptr[i]) / 0.707;
         if (noise > SHRT_MAX) noise = SHRT_MAX;
         else if (noise < SHRT_MIN) noise = SHRT_MIN;
@@ -79,28 +85,30 @@ int main()
     char modelFile[1];
     modelFile[0] = 0;
     rade_initialize();
-    rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER);
+    rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
     assert(rade != nullptr);
 
     // Initialize RADE text
     rade_text_t txt = rade_text_create();
     assert(txt != nullptr);
     rade_text_enable_stats_output(txt, 1);
-    int nsyms = rade_n_eoo_bits(rade);
-    float txSyms[1024]; // randomly selected maximum to suppress warning
-    rade_text_generate_tx_string(txt, "K6AQ", 4, txSyms, nsyms);
+    rade_text_generate_tx_string(txt, "K6AQ", 4);
     rade_text_set_rx_callback(txt, OnRadeTextRx, nullptr);
-    rade_tx_set_eoo_bits(rade, txSyms);
 
     // Initialize RADE steps
     RADEReceiveStep* recvStep = new RADEReceiveStep(
         rade, speechDec, txt, +[](RADEReceiveStep*) FREEDV_NONBLOCKING { },
         +[]() FREEDV_NONBLOCKING { return 0.0f; /* no freq shift */ });
     assert(recvStep != nullptr);
-    RADETransmitStep* txStep = new RADETransmitStep(rade, speechEnc);
+    RADETransmitStep* txStep = new RADETransmitStep(rade, speechEnc, txt);
     assert(txStep != nullptr);
 
-    // "Transmit" ~1 second of audio (including EOO) and immediately receive it.
+    // "Transmit" several seconds of audio (including EOO) and immediately
+    // receive it. The callsign streams continuously at ~25 bits/s, so this
+    // needs to run well past one full 112-bit codeword cycle (~4.5s) to give
+    // the receiver a chance to acquire sync and decode at least once.
+    // Measured with this noise: the first decode needs 55 of these 100 ms
+    // blocks, so 100 leaves a whole cycle to spare.
     int nout = 0;
     int noutRx = 0;
     constexpr int SAMPLES_PER_TX = 1638; // 100ms @ 16 kHz sample rate
@@ -108,7 +116,7 @@ int main()
     assert(inputSamples != nullptr);
     memset(inputSamples, 0, sizeof(short) * SAMPLES_PER_TX);
     auto inputSamplesPtr = std::unique_ptr<short[]>(inputSamples);
-    for (int count = 0; count < 11; count++)
+    for (int count = 0; count < 100; count++)
     {
         auto outputSamples = txStep->execute(inputSamplesPtr.get(), SAMPLES_PER_TX, &nout);
         addNoise(outputSamples, nout);

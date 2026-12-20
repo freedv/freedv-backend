@@ -758,11 +758,18 @@ bool testEmptyPrecision()
 // forever, so it never re-checks g_running, and stop() waits on its join),
 // start() rewrites g_consumer and g_droppedReported against that stop(), and
 // stop() frees the semaphore a producer that already passed the g_ringReady
-// gate is on its way to signal. The flood is time-bounded so a regression
-// fails the call counts instead of hanging the run.
+// gate is on its way to signal. The flood runs for at least kMinChurn and
+// then until both lifecycle threads have made kMinCalls calls, so a slow
+// runner (one CI run on Windows got 1 of each in a fixed 500 ms) only takes
+// longer; only a call that never returns runs into kDeadline, which fails
+// the call counts instead of hanging the run.
 bool testConcurrentStartStop()
 {
     std::cout << "Test 17 (restart from one thread while another logs): ";
+
+    constexpr int kMinCalls = 20;
+    constexpr auto kMinChurn = std::chrono::milliseconds(500);
+    constexpr auto kDeadline = std::chrono::seconds(30);
 
     std::atomic<bool> flood{true};
     std::atomic<int> churned{0};
@@ -793,7 +800,18 @@ bool testConcurrentStartStop()
             }
         });
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        auto t0 = std::chrono::steady_clock::now();
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            auto elapsed = std::chrono::steady_clock::now() - t0;
+            bool enough = stops.load(std::memory_order_relaxed) >= kMinCalls &&
+                          starts.load(std::memory_order_relaxed) >= kMinCalls;
+            if ((enough && elapsed >= kMinChurn) || elapsed >= kDeadline)
+            {
+                break;
+            }
+        }
         flood.store(false, std::memory_order_relaxed);
         stopper.join();
         starter.join();
@@ -807,7 +825,7 @@ bool testConcurrentStartStop()
     // g_droppedReported at the same time.
     int stopped = stops.load(std::memory_order_relaxed);
     int started = starts.load(std::memory_order_relaxed);
-    bool result = (stopped >= 20) && (started >= 20) &&
+    bool result = (stopped >= kMinCalls) && (started >= kMinCalls) &&
                   (churned.load(std::memory_order_relaxed) > 0);
 
     std::string tail = captureStderr([&]() {

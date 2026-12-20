@@ -7,6 +7,10 @@
 #   tarball; RADE_C_URL_HASH checks the latter) or else from GitHub at the
 #   commit below. With install rules on, it's installed along with the
 #   backend, which then finds it as above.
+# - RADE_C_SOURCE_DIR and RADE_C_BINARY_DIR: a rade_c checkout already
+#   built elsewhere, linked as it is (for working on rade_c and the backend
+#   together). It has to have been built with the options rade_c is given
+#   below.
 
 # Pinned to a commit so builds don't change underneath us: rade_c has no
 # releases, and its main branch moves (V2 work lands there); move it
@@ -17,6 +21,8 @@ set(RADE_C_GIT_TAG v2.0.0)
 
 set(RADE_C_URL "" CACHE STRING "Local rade_c checkout or tarball to build instead of downloading rade_c")
 set(RADE_C_URL_HASH "" CACHE STRING "Hash of the RADE_C_URL tarball, e.g. SHA256=...")
+set(RADE_C_SOURCE_DIR "" CACHE PATH "Path to an already-built local rade_c checkout to link against instead of downloading and building rade_c. Must have been configured/built with this same project's RADE_CMAKE_ARGS (see BuildRADE.cmake). Requires RADE_C_BINARY_DIR to also be set.")
+set(RADE_C_BINARY_DIR "" CACHE PATH "Path to the build directory produced by building the rade_c checkout referenced by RADE_C_SOURCE_DIR (contains src/librade). Requires RADE_C_SOURCE_DIR to also be set.")
 set(FREEDV_BACKEND_TEST_SPEECH_WAV "" CACHE FILEPATH "Speech for the tests that need it (default: rade_c's wav/all.wav, when rade_c is built here)")
 
 if(FREEDV_BACKEND_USE_SYSTEM_RADE)
@@ -24,8 +30,43 @@ if(FREEDV_BACKEND_USE_SYSTEM_RADE)
     message(STATUS "Using installed librade ${rade_VERSION} (${rade_DIR})")
     set_target_properties(rade::rade PROPERTIES IMPORTED_GLOBAL TRUE)
     set(FREEDV_BACKEND_RADE_BUNDLED OFF)
+elseif(RADE_C_SOURCE_DIR OR RADE_C_BINARY_DIR)
+    if(NOT RADE_C_SOURCE_DIR OR NOT RADE_C_BINARY_DIR)
+        message(FATAL_ERROR "RADE_C_SOURCE_DIR and RADE_C_BINARY_DIR must both be set to link a local rade_c build.")
+    endif()
+    if(NOT EXISTS "${RADE_C_SOURCE_DIR}/src")
+        message(FATAL_ERROR "RADE_C_SOURCE_DIR (${RADE_C_SOURCE_DIR}) does not look like a rade_c checkout (missing src/ directory).")
+    endif()
+    message(STATUS "Linking local rade_c build (source: ${RADE_C_SOURCE_DIR}, binary: ${RADE_C_BINARY_DIR}) instead of downloading and building rade_c.")
+    add_library(rade::rade SHARED IMPORTED GLOBAL)
+    set_target_properties(rade::rade PROPERTIES
+        IMPORTED_LOCATION "${RADE_C_BINARY_DIR}/src/librade${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        IMPORTED_IMPLIB   "${RADE_C_BINARY_DIR}/src/librade${CMAKE_IMPORT_LIBRARY_SUFFIX}"
+        INTERFACE_INCLUDE_DIRECTORIES "${RADE_C_SOURCE_DIR}/src"
+    )
+    list(APPEND FREEDV_PACKAGE_SEARCH_PATHS ${RADE_C_BINARY_DIR}/src)
+    set(rade_BINARY_DIR ${RADE_C_BINARY_DIR})
+    set(rade_SOURCE_DIR ${RADE_C_SOURCE_DIR})
+    # (Installed from its build directory, as one built here is.)
+    set(FREEDV_BACKEND_RADE_BUNDLED ON)
+
+    if(NOT FREEDV_BACKEND_TEST_SPEECH_WAV)
+        set(FREEDV_BACKEND_TEST_SPEECH_WAV "${RADE_C_SOURCE_DIR}/wav/all.wav")
+    endif()
 else()
     set(RADE_CMAKE_ARGS -DBUILD_OSX_UNIVERSAL=${BUILD_OSX_UNIVERSAL})
+
+    if(CMAKE_CROSSCOMPILING)
+        # build_rade is a separate `cmake` run, which processes the toolchain
+        # file again and with it CMake's platform defaults for
+        # CMAKE_C_STANDARD_LIBRARIES/CMAKE_CXX_STANDARD_LIBRARIES (e.g.
+        # "-lkernel32 -luser32 ..."), losing what the parent project added to
+        # them after project() (e.g. freedv-gui's -lssp for Ubuntu's
+        # gcc-mingw-w64). Pass this configure's values on instead.
+        list(APPEND RADE_CMAKE_ARGS
+            "-DCMAKE_C_STANDARD_LIBRARIES=${CMAKE_C_STANDARD_LIBRARIES}"
+            "-DCMAKE_CXX_STANDARD_LIBRARIES=${CMAKE_CXX_STANDARD_LIBRARIES}")
+    endif()
 
     # rade_c builds Opus from its 1.6.1 release tarball by default (SHA-256
     # checked, model data included, no autogen.sh). Pass RADE_OPUS_URL (and

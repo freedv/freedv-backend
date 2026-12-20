@@ -87,6 +87,26 @@ target_link_libraries(RadeTextTest PRIVATE rade::rade FreeDVBackend::samplerate)
 
 DefineUnitTest(RadeTextUnitTest)
 
+# Monte Carlo evaluation of rade_text receive combining (not run by ctest;
+# see test/RadeTextSim.cpp). Compiles rade_text.cpp directly and always
+# optimizes since the simulation is too slow to be useful at -O0.
+add_executable(RadeTextSim test/RadeTextSim.cpp rade_text.cpp)
+target_compile_options(RadeTextSim PRIVATE -O2)
+find_package(Threads REQUIRED)
+target_link_libraries(RadeTextSim PRIVATE fdv_util Threads::Threads)
+target_include_directories(RadeTextSim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+# Time-to-decode of rade_text callsigns through the real RADE V2 modem and a
+# simulated HF channel (not run by ctest; see test/RadeTextOtaSim.cpp).
+# Linked like RadeTextTest: fdv_audio_pipeline must come first, otherwise
+# configuring a clean tree fails because the rade IMPORTED target's include
+# directory doesn't exist until build_rade has run.
+add_executable(RadeTextOtaSim test/RadeTextOtaSim.cpp)
+target_compile_options(RadeTextOtaSim PRIVATE -O2)
+target_link_libraries(RadeTextOtaSim PRIVATE fdv_audio_pipeline fdv_util rade::rade)
+target_include_directories(RadeTextOtaSim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set_target_properties(RadeTextOtaSim PROPERTIES BUILD_RPATH "${CMAKE_BUILD_RPATH};${rade_BINARY_DIR}/src")
+
 DefineUnitTest(RADEFeatureExpanderTest)
 target_link_libraries(RADEFeatureExpanderTest PRIVATE rade::rade)
 
@@ -188,5 +208,11 @@ endif()
 set_tests_properties(pipeline_MinimalTxRxThreadTest PROPERTIES TIMEOUT 3600)
 
 endif(RADE_SPEECH_WAV)
+
+# The rade_text suite is 31 decodes-plus-combining cases; under TSan on macOS
+# it needed 556s at 80 slip runs and blew the macro's 600s cap at 96. macOS
+# ASan needs 224s for the same binary, so it's the sanitizer's slowdown, not a
+# hang.
+set_tests_properties(pipeline_RadeTextUnitTest PROPERTIES TIMEOUT 1200)
 
 endif(BUILD_BACKEND_UNITTESTS)

@@ -88,6 +88,8 @@ By default, dependencies that aren't found on the system are downloaded and buil
 | [libsamplerate](https://github.com/libsndfile/libsamplerate) | Found automatically | Built from GitHub (with a speed-up for mono, `cmake/patches/libsamplerate-sinc-mono-perf.patch`), or `FETCHCONTENT_SOURCE_DIR_SAMPLERATE`; `-DUSE_STATIC_SAMPLERATE=1` forces this |
 | OpenSSL (for FreeDV Reporter's TLS) | Found automatically | LibreSSL, built from source (`-DUSE_STATIC_LIBRESSL=1` forces this; there are no install rules then). `-DDISABLE_TLS_SUPPORT=1` leaves TLS out. |
 
+To link a `rade_c` you've built yourself instead (e.g. to work on both together), pass both `-DRADE_C_SOURCE_DIR=<path to rade_c checkout>` and `-DRADE_C_BINARY_DIR=<path to that checkout's build directory>` to `cmake`. The referenced build must have been produced using the same CMake options this project would otherwise pass to `rade_c` (see `cmake/BuildRADE.cmake`).
+
 Dependencies built here are built with this build's compiler flags (`CMAKE_C_FLAGS` etc., as a distribution's build sets them), and installed under `lib/freedv-backend` and `include/freedv-backend/3rdparty`, out of the way of the system's own copies.
 
 For example:

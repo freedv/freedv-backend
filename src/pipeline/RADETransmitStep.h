@@ -44,6 +44,7 @@
 #include "rade_speech.h"
 
 #include "IPipelineStep.h"
+#include "rade_text.h"
 #include "RADEFeatureExpander.h"
 #include "../util/GenericFIFO.h"
 #include "../util/Semaphore.h"
@@ -51,7 +52,7 @@
 class RADETransmitStep : public IPipelineStep
 {
 public:
-    RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc);
+    RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc, rade_text_t textPtr = nullptr);
     virtual ~RADETransmitStep();
     
     virtual int getInputSampleRate() const FREEDV_NONBLOCKING override;
@@ -77,6 +78,7 @@ public:
 private:
     struct rade* dv_;
     rade_speech_enc* speechEnc_;
+    rade_text_t textPtr_;
     GenericFIFO<short> inputSampleFifo_;
     PreAllocatedFIFO<short, RADE_MODEM_SAMPLE_RATE> outputSampleFifo_;
     float* featureList_;
