@@ -11,13 +11,15 @@
 //                       (speech rate in → modem rate out).
 //                    3. The modem-rate output is piped through an RX instance
 //                       (modem rate in → speech rate out).
-//                  Every combination must deliver the EOO callsign and
+//                  Every combination must deliver the callsign (K6AQ) and
 //                  bring back speech of about the right length and level.
 //                  Where Python is configured, feature files captured via
 //                  utTxFeatureFile / utRxFeatureFile are also scored by
-//                  radae's loss.py with --loss_test 0.15; without it (e.g.
-//                  on Windows) only the first 10 s of speech is used, to
-//                  keep the run short.
+//                  radae's loss.py with --loss_test 0.0895, ignoring the first
+//                  100 and last 300 feature frames (--clip_start/--clip_end),
+//                  the limit and clipping of the proposed validation test;
+//                  without it (e.g. on Windows) only the first 10 s of speech
+//                  is used, to keep the run short.
 //
 //                  Valid speech rates  (TX input / RX output): 16000, 22050,
 //                    24000, 32000, 44100, 48000 Hz.
@@ -82,17 +84,11 @@
 #include "SpeechSample.h"
 
 // ---------------------------------------------------------------------------
-// Globals required by MinimalTxRxThread
+// Globals shared with MinimalTxRxThread and the RADE steps (the latter two
+// unit-test hooks): see pipeline_globals.h.
 // ---------------------------------------------------------------------------
-std::atomic<bool> g_tx(false);
-std::atomic<bool> endingTx(false);
+#include "pipeline_globals.h"
 extern std::atomic<bool> g_eoo_enqueued; // defined in MinimalTxRxThread.cpp
-
-// ---------------------------------------------------------------------------
-// Globals required by RADETransmitStep and RADEReceiveStep (unit-test hooks)
-// ---------------------------------------------------------------------------
-std::string utTxFeatureFile;
-std::string utRxFeatureFile;
 
 // ---------------------------------------------------------------------------
 // Run loss.py on the two feature files.
@@ -107,7 +103,7 @@ static bool runLossCheck(const char* txFeat, const char* rxFeat)
         RADE_SRC_DIR + "/loss.py " +
         txFeat + " " +
         rxFeat +
-        " --loss_test 0.15 2>&1";
+        " --loss_test 0.0895 --clip_start 100 --clip_end 300 2>&1";
 
     log_info("Running: %s", cmd.c_str());
 
@@ -195,6 +191,7 @@ static bool runPipeline(
     auto txThread  = std::make_unique<MinimalTxRxThread>(
         true, speechRate, modemRate,
         txHelper, rade, speechEnc, speechDec, radeText, &cbData);
+    txThread->disableTxProcessing();
 
     // Create RX thread (modemRate in → speechRate out)
     auto rxHelper = std::make_shared<MinimalRealtimeHelper>();
@@ -460,7 +457,7 @@ int main()
         // Fresh RADE / speech encoder / speech decoder state per test to avoid any
         // carry-over between configurations.
         char modelFile[1] = {0};
-        struct rade* rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER);
+        struct rade* rade = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
         assert(rade != nullptr);
 
         rade_speech_enc* speechEnc = rade_speech_enc_open();
@@ -472,12 +469,7 @@ int main()
         rade_text_t radeText = rade_text_create();
         assert(radeText != nullptr);
 
-        int nsyms = rade_n_eoo_bits(rade);
-        float* eooSyms = new float[nsyms];
-        assert(eooSyms);
-                
-        rade_text_generate_tx_string(radeText, "K6AQ", 4, eooSyms, nsyms);
-        rade_tx_set_eoo_bits(rade, eooSyms);
+        rade_text_generate_tx_string(radeText, "K6AQ", 4);
 
         // Must start false: it used to start true, so the check passed even
         // if the callsign never arrived.
@@ -498,7 +490,6 @@ int main()
         rade_close(rade);
         rade_speech_dec_close(speechDec);
         rade_speech_enc_close(speechEnc);
-        delete[] eooSyms;
 
         // The received speech must be about as long as what was sent, and
         // (past the first second, while RX acquires) at about its level.

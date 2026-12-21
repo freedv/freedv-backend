@@ -13,8 +13,7 @@
 #include "PipelineTestCommon.h"
 #include "SpeechSample.h"
 
-std::string utTxFeatureFile;
-std::string utRxFeatureFile;
+#include "pipeline_globals.h"
 
 namespace {
 
@@ -30,7 +29,7 @@ struct RadeSession
     RadeSession()
     {
         char modelFile[1] = {0};
-        dv = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER);
+        dv = rade_open(modelFile, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_MODE_V2);
         assert(dv != nullptr);
         speechEnc = rade_speech_enc_open();
         assert(speechEnc != nullptr);

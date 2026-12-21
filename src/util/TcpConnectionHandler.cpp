@@ -7,16 +7,28 @@
 //
 //  All rights reserved.
 //
-//  This program is free software; you can redistribute it and/or modify
-//  it under the terms of the GNU General Public License version 2.1,
-//  as published by the Free Software Foundation.  This program is
-//  distributed in the hope that it will be useful, but WITHOUT ANY
-//  WARRANTY; without even the implied warranty of MERCHANTABILITY or
-//  FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
-//  License for more details.
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
 //
-//  You should have received a copy of the GNU General Public License
-//  along with this program; if not, see <http://www.gnu.org/licenses/>.
+// - Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//
+// - Redistributions in binary form must reproduce the above copyright
+// notice, this list of conditions and the following disclaimer in the
+// documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+// OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+// LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 //=========================================================================
 
@@ -700,13 +712,24 @@ next_fd:
                                         break;
                                     }
 
-                                    // Block until we're able to continue.
+                                    // Block until we're able to continue. The
+                                    // descriptor is taken once and checked, as
+                                    // in receiveImpl_().
                                     auto rawSock = socket_.load(std::memory_order_relaxed);
+                                    if (rawSock == INVALID_SOCKET)
+                                    {
+                                        // Closed under us: tidy up the TLS
+                                        // objects as the other failures do.
+                                        log_info("TLS negotiation cancelled");
+                                        disconnectImpl_(false);
+                                        connSucceeded = false;
+                                        break;
+                                    }
                                     if (sslErr == SSL_ERROR_WANT_READ) FD_SET(rawSock, &readSet);
                                     else FD_SET(rawSock, &writeSet);
 
                                     struct timeval tv = {0, SELECT_SLICE_US};
-                                    select(socket_.load(std::memory_order_relaxed) + 1, &readSet, &writeSet, nullptr, &tv);
+                                    select(rawSock + 1, &readSet, &writeSet, nullptr, &tv);
                                 }
                                 else
                                 {
@@ -875,12 +898,20 @@ void TcpConnectionHandler::sendImpl_(const char* buf, int length)
         {
             fd_set writeSet;
 
+            // Taken once per pass, as in receiveImpl_(): a disconnect can
+            // clear socket_ at any point.
+            auto sock = socket_.load(std::memory_order_relaxed);
+            if (sock == INVALID_SOCKET)
+            {
+                log_warn("write abandoned due to disconnect");
+                break;
+            }
             FD_ZERO(&writeSet);
-            FD_SET(socket_.load(std::memory_order_relaxed), &writeSet);
+            FD_SET(sock, &writeSet);
 
             // Give up on the write if a disconnect is requested while we're waiting.
             struct timeval tv = {0, SELECT_SLICE_US};
-            int rv = select(socket_.load(std::memory_order_relaxed) + 1, nullptr, &writeSet, nullptr, &tv);
+            int rv = select(sock + 1, nullptr, &writeSet, nullptr, &tv);
             if (rv == 0 && cancelConnect_.load(std::memory_order_relaxed))
             {
                 log_warn("write abandoned due to disconnect");
@@ -904,14 +935,19 @@ void TcpConnectionHandler::sendImpl_(const char* buf, int length)
                             // Can be handled by the top level loop. Not an error.
                             goto tryAgain;
                         }
-                        else if (sslErr == SSL_ERROR_WANT_READ && socket_.load(std::memory_order_relaxed) != INVALID_SOCKET)
+                        else if (sslErr == SSL_ERROR_WANT_READ)
                         {
-                            // Block until we're able to continue.
+                            // Block until we're able to continue. The descriptor
+                            // is taken once, as in receiveImpl_().
                             auto rawSock = socket_.load(std::memory_order_relaxed);
+                            if (rawSock == INVALID_SOCKET)
+                            {
+                                break; // disconnecting
+                            }
                             FD_SET(rawSock, &readSet);
 
                             struct timeval tv = {0, SELECT_SLICE_US};
-                            if (select(socket_.load(std::memory_order_relaxed) + 1, &readSet, nullptr, nullptr, &tv) == 0 &&
+                            if (select(rawSock + 1, &readSet, nullptr, nullptr, &tv) == 0 &&
                                 cancelConnect_.load(std::memory_order_relaxed))
                             {
                                 log_warn("write abandoned due to disconnect");
@@ -1113,13 +1149,20 @@ void TcpConnectionHandler::receiveImpl_()
                             }
                             goto tryAgain;
                         }
-                        else if (sslErr == SSL_ERROR_WANT_WRITE && socket_.load(std::memory_order_relaxed) != INVALID_SOCKET)
+                        else if (sslErr == SSL_ERROR_WANT_WRITE)
                         {
                             // Wait until we're able to continue writing. Wait in
                             // slices so that a disconnect (which clears ssl_ and
                             // then joins this thread) isn't stuck behind a peer
-                            // that has stopped reading.
+                            // that has stopped reading. The descriptor is taken
+                            // once: checking socket_ and then loading it again
+                            // could get the -1 a disconnect leaves in between
+                            // (UBSan: shift exponent -1 in FD_SET).
                             auto rawSock = socket_.load(std::memory_order_relaxed);
+                            if (rawSock == INVALID_SOCKET)
+                            {
+                                break; // disconnecting
+                            }
                             FD_SET(rawSock, &writeSet);
 
                             struct timeval tv = {0, SELECT_SLICE_US};

@@ -74,6 +74,82 @@ jobs:
         cd build
         ctest -V
 
+  # Builds the backend as a distribution would package it: shared libraries,
+  # every dependency an installed one (FREEDV_BACKEND_SYSTEM_DEPS), no
+  # network access while building, then installs it and builds a program
+  # against the installed copy, through its CMake package and through
+  # pkg-config. Ubuntu 24.04 has no packages for rade_c, RNNoise or yyjson, so
+  # those are installed from source first.
+  package:
+    runs-on: ubuntu-24.04
+    env:
+      DEPS: ${{ github.workspace }}/deps
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install required packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install libssl-dev libebur128-dev libsamplerate0-dev libwebsocketpp-dev autoconf automake libtool pkg-config
+
+    - name: Install rade_c, RNNoise and yyjson
+      run: |
+        rade_tag=$(sed -n 's/^set(RADE_C_GIT_TAG \([0-9a-f]*\))/\1/p' cmake/BuildRADE.cmake)
+        git clone -q https://github.com/freedv/rade_c
+        git -C rade_c checkout -q $rade_tag
+        cmake -S rade_c -B rade_c/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DEPS
+        cmake --build rade_c/build -j4
+        cmake --install rade_c/build
+        curl -sL https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz | tar -xz
+        (cd rnnoise-0.2 && ./configure --prefix=$DEPS --disable-examples --disable-doc && make -j4 && make install)
+        git clone -q --depth 1 -b 0.12.0 https://github.com/ibireme/yyjson
+        cmake -S yyjson -B yyjson/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DEPS -DBUILD_SHARED_LIBS=ON
+        cmake --build yyjson/build -j4
+        cmake --install yyjson/build
+
+    - name: websocketpp, patched for C++20
+      run: |
+        # Ubuntu's websocketpp 0.8.2 doesn't build as C++20 with its GCC 13
+        # (configuring checks), so a patched copy of its headers is used.
+        mkdir -p $DEPS/include
+        cp -r /usr/include/websocketpp $DEPS/include/
+        (cd $DEPS/include && patch -p1 < ${{ github.workspace }}/cmake/patches/websocketpp-0.8.2-cpp20.patch)
+
+    - name: Configure and build (no network access)
+      run: |
+        # (Ubuntu's AppArmor policy otherwise stops unshare making the
+        # user namespace that cuts off the network.)
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        export PKG_CONFIG_PATH=$DEPS/lib/pkgconfig
+        unshare -rn cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/install \
+            -DCMAKE_PREFIX_PATH=$DEPS -DWEBSOCKETPP_INCLUDE_DIR=$DEPS/include \
+            -DFREEDV_BACKEND_SYSTEM_DEPS=1 -DFREEDV_BACKEND_SHARED=1 \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,defs" \
+            -DBUILD_BACKEND_UNITTESTS=1 -DFREEDV_BACKEND_TEST_SPEECH_WAV=${{ github.workspace }}/rade_c/wav/all.wav
+        unshare -rn cmake --build build -j4
+
+    - name: Run tests
+      run: |
+        cd build
+        LD_LIBRARY_PATH=$DEPS/lib ctest --output-on-failure -E "MinimalTxRxThreadTest$"
+
+    - name: Install
+      run: |
+        cmake --install build
+        DESTDIR=${{ github.workspace }}/staging cmake --install build
+        find install -type f -o -type l | sort
+
+    - name: Build against the installed backend
+      run: |
+        export PKG_CONFIG_PATH=${{ github.workspace }}/install/lib/pkgconfig:$DEPS/lib/pkgconfig
+        export LD_LIBRARY_PATH=${{ github.workspace }}/install/lib:$DEPS/lib
+        cmake -S test/install -B install-test -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install;$DEPS"
+        cmake --build install-test
+        ./install-test/install_test
+        g++ -std=c++20 test/install/main.cpp -o install-test-pc $(pkg-config --cflags --libs freedv-backend)
+        ./install-test-pc
+
   # Runs the tests under the sanitizers freedv-gui's CI uses, so races,
   # memory errors and undefined behaviour in the backend show up here
   # rather than as failures in freedv-gui. macOS is included because parts
@@ -136,6 +212,59 @@ jobs:
         ASAN_OPTIONS: halt_on_error=1:detect_stack_use_after_return=1
         UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+      run: |
+        cd build
+        ctest --output-on-failure --timeout 1800
+
+  # RealtimeSanitizer, as freedv-gui's WITH_RTSAN=1 jobs use: a lock, an
+  # allocation or a blocking call reached from a FREEDV_NONBLOCKING function
+  # (the pipeline steps' execute(), for example) fails the test. Needs clang
+  # 20 or later, which ubuntu-26.04 ships. Linux only, as in freedv-gui's
+  # Linux RTSan jobs; the macOS one needs Homebrew LLVM.
+  rtsan:
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install required packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install clang python3 python3-dev python3-venv
+
+    - name: Check clang supports RTSan
+      run: |
+        clang --version
+        echo 'int main() { return 0; }' > rtsan-check.c
+        clang -fsanitize=realtime rtsan-check.c -o rtsan-check
+        ./rtsan-check
+
+    - name: Configure Python
+      run: |
+        python3 -m venv rade-venv
+        . ./rade-venv/bin/activate
+        pip install torch matplotlib
+
+    - name: Configure build
+      run: |
+        mkdir build
+        cd build
+        cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+          -DCMAKE_C_FLAGS="-fsanitize=realtime -fno-omit-frame-pointer" \
+          -DCMAKE_CXX_FLAGS="-fsanitize=realtime -fno-omit-frame-pointer" \
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=realtime" \
+          -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=realtime" \
+          -DRADAE_PYTHON_EXECUTABLE=${{ github.workspace }}/rade-venv/bin/python3 -DBUILD_BACKEND_UNITTESTS=1 ..
+
+    - name: Build backend and tests
+      run: |
+        cd build
+        cmake --build . -j4
+
+    - name: Run tests
+      env:
+        # RTSan stops at the first report by default; this names the frames.
+        RTSAN_OPTIONS: halt_on_error=1:symbolize=1
       run: |
         cd build
         ctest --output-on-failure --timeout 1800
@@ -218,7 +347,13 @@ jobs:
     - name: Collect tests and the DLLs they need
       run: |
         mkdir windows-tests
-        find build/src -name '*.exe' -exec cp {} windows-tests/ \;
+        # Only the programs ctest runs (named <module>_<program>), not other
+        # executables such as the RADE text simulations, which aren't tests.
+        for name in $(ctest --test-dir build --show-only=json-v1 | python3 -c 'import json, sys; [print(t["name"].split("_", 1)[1]) for t in json.load(sys.stdin)["tests"]]'); do
+          exe=$(find build/src -name "$name.exe" | head -1)
+          if [ -z "$exe" ]; then echo "::error::no executable for test $name"; exit 1; fi
+          cp "$exe" windows-tests/
+        done
         find build -name '*.dll' -not -path '*/CMakeFiles/*' -exec cp {} windows-tests/ \;
         for dll in libc++.dll libunwind.dll libwinpthread-1.dll; do
           cp ${LLVM_MINGW}/x86_64-w64-mingw32/bin/$dll windows-tests/
@@ -303,7 +438,12 @@ jobs:
     - name: Collect tests and the DLLs they need
       run: |
         mkdir windows-tests
-        find build/src -name '*.exe' -exec cp {} windows-tests/ \;
+        # Only the programs ctest runs, as in build-windows above.
+        for name in $(ctest --test-dir build --show-only=json-v1 | python3 -c 'import json, sys; [print(t["name"].split("_", 1)[1]) for t in json.load(sys.stdin)["tests"]]'); do
+          exe=$(find build/src -name "$name.exe" | head -1)
+          if [ -z "$exe" ]; then echo "::error::no executable for test $name"; exit 1; fi
+          cp "$exe" windows-tests/
+        done
         find build -name '*.dll' -not -path '*/CMakeFiles/*' -exec cp {} windows-tests/ \;
         # ASan's runtime is a DLL on Windows; UBSan's is linked in.
         for dll in libc++.dll libunwind.dll libwinpthread-1.dll libclang_rt.asan_dynamic-x86_64.dll; do

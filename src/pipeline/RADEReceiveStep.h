@@ -63,10 +63,14 @@ public:
     virtual int getInputSampleRate() const FREEDV_NONBLOCKING override;
     virtual int getOutputSampleRate() const FREEDV_NONBLOCKING override;
     virtual short* execute(short* inputSamples, int numInputSamples, int* numOutputSamples) FREEDV_NONBLOCKING override;
+    // Also discards the text decoder's RX state (rade_text_rx_reset()), which
+    // takes no lock: like execute(), call it only from the thread that runs
+    // the pipeline (see IPipelineStep), never alongside execute().
     virtual void reset() FREEDV_NONBLOCKING override;
     
     int getSync() const { return syncState_.load(std::memory_order_acquire); }
     int getSnr() const { return snr_.load(std::memory_order_acquire); }
+    int getMistuneState() const { return currentMistuneState_.load(std::memory_order_acquire); }
     realtime_fp<std::atomic<int>*()> getRxStateFn() { return rxStateFn_; }
     void setRxStateFn(realtime_fp<std::atomic<int>*()> const& rxFn) { rxStateFn_ = rxFn; }
     void* getStateObj() const { return stateObj_; }
@@ -86,7 +90,8 @@ private:
     RADE_COMP* inputBufCplx_;
     short* inputBuf_;
     float* featuresOut_;
-    float* eooOut_;
+    int eooBits_;
+    float* eooBitsOut_;
     std::unique_ptr<short[]> outputSamples_;
     
     GenericFIFO<float>* utFeatures_;
@@ -100,6 +105,8 @@ private:
     realtime_fp<float()> freqOffsetFn_;
     RADE_COMP rxFreqOffsetPhaseRectObjs_;
     RADE_COMP* rxFdmOffset_;
+
+    std::atomic<int> currentMistuneState_;
 
     void utFeatureThreadEntry_();
 };

@@ -51,8 +51,6 @@ using namespace std::chrono_literals;
 
 #define FEATURE_FIFO_SIZE ((RADE_SPEECH_SAMPLE_RATE / RADE_SPEECH_FRAME_SAMPLES) * rade_n_features_in_out(dv_))
 
-const int RADE_SCALING_FACTOR = 16383;
-
 // Additional silence added at the end of the EOO block to ensure that it actually gets
 // transmitted out over the air. This was determined experimentally using the FlexRadio
 // waveform and OTA testing to be 200ms. Other radios (especially ones directly connected
@@ -61,7 +59,7 @@ const int NUM_SAMPLES_SILENCE = 200 * RADE_MODEM_SAMPLE_RATE / 1000;
 
 #if !defined(DISABLE_UNIT_TEST)
 #include <string>
-extern std::string utTxFeatureFile;
+#include "pipeline_globals.h"
 #endif // !defined(DISABLE_UNIT_TEST)
 
 int RADETransmitStep::eooLengthInSamples() const FREEDV_NONBLOCKING
@@ -76,12 +74,15 @@ int RADETransmitStep::EooLengthInSamples(struct rade* dv) FREEDV_NONBLOCKING
     FREEDV_END_VERIFIED_SAFE
 }
 
-RADETransmitStep::RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc)
+RADETransmitStep::RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc, rade_text_t textPtr)
     : dv_(dv)
     , speechEnc_(speechEnc)
+    , textPtr_(textPtr)
     , inputSampleFifo_(RADE_SPEECH_FRAME_SAMPLES + 1)
     , featureList_(nullptr)
     , featureListIdx_(0)
+    , narrowbandInput_(false)
+    , expanderActive_(false)
     , featuresFile_(nullptr)
     , exitingFeatureThread_(false)
 {
@@ -121,6 +122,9 @@ RADETransmitStep::RADETransmitStep(struct rade* dv, rade_speech_enc* speechEnc)
 
     featureList_ = new float[rade_n_features_in_out(dv_)];
     assert(featureList_ != nullptr);
+
+    featureExpander_ = std::make_unique<RADEFeatureExpander>();
+    assert(featureExpander_ != nullptr);
 }
 
 RADETransmitStep::~RADETransmitStep()
@@ -196,6 +200,20 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
             FREEDV_BEGIN_VERIFIED_SAFE
             rade_speech_enc_frame(speechEnc_, pcm, features);
             FREEDV_END_VERIFIED_SAFE
+
+            if (narrowbandInput_.load(std::memory_order_acquire))
+            {
+                if (!expanderActive_)
+                {
+                    featureExpander_->reset();
+                    expanderActive_ = true;
+                }
+                featureExpander_->process(features);
+            }
+            else
+            {
+                expanderActive_ = false;
+            }
             
             if (featuresFile_)
             {
@@ -216,6 +234,12 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
                     // RADE TX handling
                     int numOut = 0;
                     FREEDV_BEGIN_VERIFIED_SAFE
+                        if (textPtr_ != nullptr)
+                        {
+                            // Stream one bit of the (continuously repeating) text
+                            // payload per modem frame (~25 bits/s).
+                            rade_tx_set_data_symbol(dv_, rade_text_tx_next_symbol(textPtr_));
+                        }
                         numOut = rade_tx(dv_, radeOut_, &featureList_[0]);
                     FREEDV_END_VERIFIED_SAFE
 
@@ -223,7 +247,7 @@ short* RADETransmitStep::execute(short* inputSamples, int numInputSamples, int* 
                     {
                         // We only need the real component for TX. (Clamped:
                         // past +/-2.0 it doesn't fit in a short.)
-                        ConvertSingleSampleToIntSampleType_<short, float, RADE_SCALING_FACTOR>(
+                        ConvertSingleSampleToIntSampleType_<short, float, (short)RADE_INT16_SCALE>(
                             &radeOut_[index].real, &radeOutShort_[index]);
                     }
                     outputSampleFifo_.write(radeOutShort_, numOut);
@@ -255,7 +279,7 @@ void RADETransmitStep::restartVocoder() FREEDV_NONBLOCKING
     memset(eooOutShort_, 0, sizeof(short) * (numEOOSamples + NUM_SAMPLES_SILENCE));
     for (int index = 0; index < numEOOSamples; index++)
     {
-        ConvertSingleSampleToIntSampleType_<short, float, RADE_SCALING_FACTOR>(
+        ConvertSingleSampleToIntSampleType_<short, float, (short)RADE_INT16_SCALE>(
             &eooOut_[index].real, &eooOutShort_[index]);
     }
 
@@ -267,11 +291,17 @@ void RADETransmitStep::restartVocoder() FREEDV_NONBLOCKING
     }
 }
 
+void RADETransmitStep::setNarrowbandInput(bool narrowband) FREEDV_NONBLOCKING
+{
+    narrowbandInput_.store(narrowband, std::memory_order_release);
+}
+
 void RADETransmitStep::reset() FREEDV_NONBLOCKING
 {
     inputSampleFifo_.reset();
     outputSampleFifo_.reset();
     featureListIdx_ = 0;
+    expanderActive_ = false;
 }
 
 void RADETransmitStep::utFeatureThreadEntry_()
