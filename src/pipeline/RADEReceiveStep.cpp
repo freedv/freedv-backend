@@ -101,7 +101,7 @@ static void freq_shift_coh(RADE_COMP rx_fdm_fcorr[], RADE_COMP rx_fdm[], float f
 
 RADEReceiveStep::RADEReceiveStep(
     struct rade* dv, rade_speech_dec* speechDec, rade_text_t textPtr, realtime_fp<void(RADEReceiveStep*)> const& syncFn,
-    realtime_fp<float()> const& freqOffsetFn)
+    realtime_fp<float()> const& freqOffsetFn, rade_text_v1_t textV1Ptr)
     : dv_(dv)
     , speechDec_(speechDec)
     , inputSampleFifo_(rade_nin_max(dv) + 1)
@@ -109,6 +109,7 @@ RADEReceiveStep::RADEReceiveStep(
     , pendingFeaturesIdx_(0)
     , featuresFile_(nullptr)
     , textPtr_(textPtr)
+    , textV1Ptr_(textV1Ptr)
     , syncFn_(syncFn)
     , exitingFeatureThread_(false)
     , freqOffsetFn_(freqOffsetFn)
@@ -263,6 +264,14 @@ short* RADEReceiveStep::execute(short* inputSamples, int numInputSamples, int* n
                 rade_text_rx_symbol(textPtr_, dataSym);
 
             FREEDV_END_VERIFIED_SAFE
+        }
+
+        // V1 sends its text in the EOO frame.
+        if (hasEooOut && (textV1Ptr_ != nullptr) && (eooBits_ > 0))
+        {
+            FREEDV_BEGIN_REALTIME_UNSAFE
+                rade_text_v1_rx(textV1Ptr_, eooBitsOut_, eooBits_ / 2);
+            FREEDV_END_REALTIME_UNSAFE
         }
 
         if (!hasEooOut)
