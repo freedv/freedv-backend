@@ -45,10 +45,14 @@
 #include "rade_api.h"
 #include "rade_speech.h"
 #include "rade_text.h"
+#include "rade_text_v1.h"
 #include "../util/GenericFIFO.h"
 #include "../util/Semaphore.h"
 #include "../util/realtime_fp.h"
 
+// textPtr gets the text streamed by a RADE V2 signal, textV1Ptr the text in a
+// RADE V1 signal's end-of-over frame. Only the one that matches how dv was
+// opened is used; either can be nullptr.
 class RADEReceiveStep : public IPipelineStep
 {
 public:
@@ -57,7 +61,8 @@ public:
         rade_speech_dec* speechDec,
         rade_text_t textPtr, 
         realtime_fp<void(RADEReceiveStep*)> const& syncFn,
-        realtime_fp<float()> const& freqOffsetFn);
+        realtime_fp<float()> const& freqOffsetFn,
+        rade_text_v1_t textV1Ptr = nullptr);
     virtual ~RADEReceiveStep();
     
     virtual int getInputSampleRate() const FREEDV_NONBLOCKING override;
@@ -86,6 +91,7 @@ private:
     int pendingFeaturesIdx_;
     FILE* featuresFile_;
     rade_text_t textPtr_;
+    rade_text_v1_t textV1Ptr_;
     realtime_fp<void(RADEReceiveStep*)> syncFn_;
     RADE_COMP* inputBufCplx_;
     short* inputBuf_;
