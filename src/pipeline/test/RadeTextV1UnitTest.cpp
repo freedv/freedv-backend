@@ -1145,6 +1145,68 @@ static bool test25_set_callback_concurrent_with_decode()
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 26: a V1 station that doesn't send our filler after the callsign.
+//
+// The noise estimate then says "pure noise" however good the signal is. The
+// callsign must still decode, and noise alone must still not produce one.
+// ---------------------------------------------------------------------------
+static bool test26_unknown_filler()
+{
+    printf("=== Test 26: filler symbols other than ours ===\n");
+
+    constexpr int TRIALS = 200;
+    constexpr float SIGMA = 0.3f;
+
+    rade_text_v1_t tx = rade_text_v1_create();
+    rade_text_v1_t rx = rade_text_v1_create();
+    rade_text_v1_enable_stats_output(tx, 0);
+    rade_text_v1_enable_stats_output(rx, 0);
+    RxState state;
+    rade_text_v1_set_rx_callback(rx, onTextRx, &state);
+
+    float clean[TOTAL_FLOATS];
+    memset(clean, 0, sizeof(clean));
+    rade_text_v1_generate_tx_string(tx, "K6AQ", 4, clean, TOTAL_FLOATS);
+
+    std::mt19937 rng(26);
+    int correct = 0, wrong = 0, falseCalls = 0;
+    for (int t = 0; t < TRIALS; t++)
+    {
+        // Filler of random QPSK symbols.
+        float syms[TOTAL_FLOATS];
+        memcpy(syms, clean, sizeof(syms));
+        for (int i = PAYLOAD_SYMBOLS; i < TOTAL_SYMS; i++)
+        {
+            unsigned bits = rng() & 3;
+            float sign = (bits & 2) ? -1.0f : 1.0f;
+            syms[2 * i]     = (bits & 1) ? 0.0f : sign;
+            syms[2 * i + 1] = (bits & 1) ? sign : 0.0f;
+        }
+        addNoiseToSyms(syms, TOTAL_FLOATS, SIGMA, rng);
+
+        state = RxState();
+        rade_text_v1_rx(rx, syms, TOTAL_SYMS);
+        if (state.callCount == 1 && state.received == "K6AQ") correct++;
+        else if (state.callCount > 0) wrong++;
+
+        // And with no signal at all.
+        memset(syms, 0, sizeof(syms));
+        addNoiseToSyms(syms, TOTAL_FLOATS, 1.0f, rng);
+        state = RxState();
+        rade_text_v1_rx(rx, syms, TOTAL_SYMS);
+        falseCalls += state.callCount;
+    }
+
+    rade_text_v1_destroy(tx);
+    rade_text_v1_destroy(rx);
+
+    bool ok = correct >= TRIALS * 95 / 100 && wrong == 0 && falseCalls == 0;
+    printf("correct=%d/%d wrong=%d, from noise alone=%d: %s\n\n",
+           correct, TRIALS, wrong, falseCalls, ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main()
 {
     bool success = true;
@@ -1174,6 +1236,7 @@ int main()
     success &= test23_negative_strlength();
     success &= test24_generate_concurrent_with_decode();
     success &= test25_set_callback_concurrent_with_decode();
+    success &= test26_unknown_filler();
 
     printf("=== Overall: %s ===\n", success ? "PASS" : "FAIL");
     return success ? 0 : 1;

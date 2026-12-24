@@ -62,6 +62,11 @@ static_assert(RadeTextV1LDPC::CODEWORD_BITS == LDPC_TOTAL_SIZE_BITS, "V1 text is
 /* Two bytes of text/CRC equal four bytes of LDPC(112,56). */
 #define RADE_TEXT_BYTES_PER_ENCODED_SEGMENT (8)
 
+// Noise variance assumed when the one measured from the filler symbols doesn't
+// decode. It works as well as the measured value from a clean signal down to
+// the weakest that decodes at all.
+static constexpr float RETRY_NOISE_VAR = 0.25f;
+
 // What the last locally-generated on-air text encoded to, kept for the BER
 // stats below. Process-wide and reached from both sides: rade_text_v1_generate_tx_string()
 // runs on the application thread whenever the transmitted callsign changes,
@@ -425,7 +430,14 @@ void rade_text_v1_rx(rade_text_v1_t ptr, float *syms, int symSize)
     memset(decodedStr, 0, RADE_TEXT_MAX_RAW_LENGTH + 1);
 
     float noiseVar = ss / (ssCnt - 1);
-    if (rade_text_v1_ldpc_decode(obj, rawStr, rms, noiseVar) != 0)
+    int converged = rade_text_v1_ldpc_decode(obj, rawStr, rms, noiseVar);
+    if (!converged && !(noiseVar <= RETRY_NOISE_VAR))
+    {
+        // Not every V1 implementation sends the filler we expect, which makes
+        // a good signal look like pure noise. Try again without relying on it.
+        converged = rade_text_v1_ldpc_decode(obj, rawStr, rms, RETRY_NOISE_VAR);
+    }
+    if (converged)
     {
         // BER is under limits.
         convert_ota_string_to_callsign_(&rawStr[RADE_TEXT_CRC_LENGTH], &decodedStr[RADE_TEXT_CRC_LENGTH],
