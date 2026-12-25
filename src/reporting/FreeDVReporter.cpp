@@ -174,11 +174,16 @@ void FreeDVReporter::sidebandChange(Sideband sideband)
 
 void FreeDVReporter::transmit(std::string mode, bool tx)
 {
+    transmit(mode, tx, "");
+}
+
+void FreeDVReporter::transmit(std::string const& mode, bool tx, std::string const& containingMode)
+{
     std::unique_lock<std::mutex> lk(objMutex_);
     
     if (isValidForReporting())
     {
-        transmitImpl_(mode, tx);
+        transmitImpl_(mode, tx, containingMode);
     }
 }
 
@@ -202,7 +207,12 @@ void FreeDVReporter::showOurselves()
     }
 }
     
-void FreeDVReporter::addReceiveRecord(std::string callsign, std::string mode, uint64_t, signed char snr)
+void FreeDVReporter::addReceiveRecord(std::string callsign, std::string mode, uint64_t frequency, signed char snr)
+{
+    addReceiveRecord(callsign, mode, frequency, snr, "");
+}
+
+void FreeDVReporter::addReceiveRecord(std::string const& callsign, std::string const& mode, uint64_t, signed char snr, std::string const& containingMode)
 {
     std::unique_lock<std::mutex> lk(objMutex_);
     
@@ -214,6 +224,11 @@ void FreeDVReporter::addReceiveRecord(std::string callsign, std::string mode, ui
         yyjson_mut_obj_add_str(rxDoc, rxData, "callsign", callsign.c_str());
         yyjson_mut_obj_add_str(rxDoc, rxData, "mode", mode.c_str());
         yyjson_mut_obj_add_int(rxDoc, rxData, "snr", (int)snr);
+        if (!containingMode.empty())
+        {
+            // Optional; the server refuses it empty.
+            yyjson_mut_obj_add_str(rxDoc, rxData, "containing_mode", containingMode.c_str());
+        }
 
         sioClient_->emit("rx_report", rxData);
         yyjson_mut_doc_free(rxDoc);
@@ -271,6 +286,18 @@ void FreeDVReporter::setOnReceiveUpdateFn(RxUpdateFn fn)
 {
     std::unique_lock<std::mutex> lk(objMutex_);
     onReceiveUpdateFn_ = std::move(fn);
+}
+
+void FreeDVReporter::setOnTransmitUpdateWithContainingModeFn(TxUpdateWithContainingModeFn fn)
+{
+    std::unique_lock<std::mutex> lk(objMutex_);
+    onTransmitUpdateWithContainingModeFn_ = fn;
+}
+
+void FreeDVReporter::setOnReceiveUpdateWithContainingModeFn(RxUpdateWithContainingModeFn fn)
+{
+    std::unique_lock<std::mutex> lk(objMutex_);
+    onReceiveUpdateWithContainingModeFn_ = fn;
 }
 
 void FreeDVReporter::setOnQSYRequestWithSidebandFn(QsyRequestWithSidebandFn fn)
@@ -513,7 +540,7 @@ void FreeDVReporter::onFreeDVReporterConnectionSuccessful_(yyjson_val* msgParams
     else
     {
         freqChangeImpl_(lastFrequency_);
-        transmitImpl_(mode_, tx_);
+        transmitImpl_(mode_, tx_, containingMode_);
         sendMessageImpl_(message_);
     }
 }
@@ -555,7 +582,7 @@ void FreeDVReporter::onFreeDVReporterRemoveConnection_(yyjson_val* msgParams)
 void FreeDVReporter::onFreeDVReporterTransmitReport_(yyjson_val* msgParams)
 {
     std::unique_lock<std::mutex> lk(objMutex_);
-    if (onTransmitUpdateFn_)
+    if (onTransmitUpdateFn_ || onTransmitUpdateWithContainingModeFn_)
     {
         auto sidJson = yyjson_obj_get(msgParams, "sid");
         auto lastUpdateJson = yyjson_obj_get(msgParams, "last_update");
@@ -564,6 +591,7 @@ void FreeDVReporter::onFreeDVReporterTransmitReport_(yyjson_val* msgParams)
         auto lastTxJson = yyjson_obj_get(msgParams, "last_tx");
         auto modeJson = yyjson_obj_get(msgParams, "mode");
         auto transmittingJson = yyjson_obj_get(msgParams, "transmitting");
+        auto containingModeJson = yyjson_obj_get(msgParams, "containing_mode");
     
         // Only call event handler if we received the correct data types
         // for the items in the message.
@@ -574,17 +602,36 @@ void FreeDVReporter::onFreeDVReporterTransmitReport_(yyjson_val* msgParams)
             yyjson_is_str(modeJson) &&
             yyjson_is_bool(transmittingJson))
         {
-            onTransmitUpdateFn_(
-                yyjson_get_str(sidJson),
-                yyjson_get_str(lastUpdateJson),
-                yyjson_get_str(callsignJson),
-                yyjson_get_str(gridSquareJson),
-                yyjson_get_str(modeJson),
-                yyjson_get_bool(transmittingJson),
-                // last_tx is null if they've never transmitted; treat a
-                // missing or non-string value the same way.
-                yyjson_is_str(lastTxJson) ? yyjson_get_str(lastTxJson) : ""
-            );
+            // last_tx is null if they've never transmitted; treat a
+            // missing or non-string value the same way.
+            std::string lastTx = yyjson_is_str(lastTxJson) ? yyjson_get_str(lastTxJson) : "";
+            if (onTransmitUpdateWithContainingModeFn_)
+            {
+                onTransmitUpdateWithContainingModeFn_(
+                    yyjson_get_str(sidJson),
+                    yyjson_get_str(lastUpdateJson),
+                    yyjson_get_str(callsignJson),
+                    yyjson_get_str(gridSquareJson),
+                    yyjson_get_str(modeJson),
+                    yyjson_get_bool(transmittingJson),
+                    lastTx,
+                    // Optional, so its absence (or a bad value) is no
+                    // reason to drop the report.
+                    yyjson_is_str(containingModeJson) ? yyjson_get_str(containingModeJson) : ""
+                );
+            }
+            else
+            {
+                onTransmitUpdateFn_(
+                    yyjson_get_str(sidJson),
+                    yyjson_get_str(lastUpdateJson),
+                    yyjson_get_str(callsignJson),
+                    yyjson_get_str(gridSquareJson),
+                    yyjson_get_str(modeJson),
+                    yyjson_get_bool(transmittingJson),
+                    lastTx
+                );
+            }
         }
     }
 }
@@ -599,8 +646,9 @@ void FreeDVReporter::onFreeDVReporterReceiveReport_(yyjson_val* msgParams)
     auto callsign = yyjson_obj_get(msgParams, "callsign");
     auto snr = yyjson_obj_get(msgParams, "snr");
     auto mode = yyjson_obj_get(msgParams, "mode");
+    auto containingMode = yyjson_obj_get(msgParams, "containing_mode");
 
-    if (onReceiveUpdateFn_)
+    if (onReceiveUpdateFn_ || onReceiveUpdateWithContainingModeFn_)
     {
         bool snrInteger = yyjson_is_int(snr);
         bool snrFloat = yyjson_is_real(snr);
@@ -626,15 +674,32 @@ void FreeDVReporter::onFreeDVReporterReceiveReport_(yyjson_val* msgParams)
             yyjson_is_str(mode) &&
             snrValid)
         {
-            onReceiveUpdateFn_(
-                yyjson_get_str(sid),
-                yyjson_get_str(lastUpdate),
-                yyjson_get_str(receiverCallsign),
-                yyjson_get_str(receiverGridSquare),
-                yyjson_get_str(callsign),
-                snrVal,
-                yyjson_get_str(mode)
-            );
+            if (onReceiveUpdateWithContainingModeFn_)
+            {
+                onReceiveUpdateWithContainingModeFn_(
+                    yyjson_get_str(sid),
+                    yyjson_get_str(lastUpdate),
+                    yyjson_get_str(receiverCallsign),
+                    yyjson_get_str(receiverGridSquare),
+                    yyjson_get_str(callsign),
+                    snrVal,
+                    yyjson_get_str(mode),
+                    // Optional, as for tx_report.
+                    yyjson_is_str(containingMode) ? yyjson_get_str(containingMode) : ""
+                );
+            }
+            else
+            {
+                onReceiveUpdateFn_(
+                    yyjson_get_str(sid),
+                    yyjson_get_str(lastUpdate),
+                    yyjson_get_str(receiverCallsign),
+                    yyjson_get_str(receiverGridSquare),
+                    yyjson_get_str(callsign),
+                    snrVal,
+                    yyjson_get_str(mode)
+                );
+            }
         }
     }
 }
@@ -796,7 +861,7 @@ IReporter::Sideband FreeDVReporter::sidebandFromJson_(yyjson_val* sideband)
     return Sideband::UNKNOWN;
 }
 
-void FreeDVReporter::transmitImpl_(std::string const& mode, bool tx)
+void FreeDVReporter::transmitImpl_(std::string const& mode, bool tx, std::string const& containingMode)
 {
     if (isFullyConnected_.load(std::memory_order_relaxed))
     {
@@ -805,12 +870,18 @@ void FreeDVReporter::transmitImpl_(std::string const& mode, bool tx)
 
         yyjson_mut_obj_add_str(txDoc, txData, "mode", mode.c_str());
         yyjson_mut_obj_add_bool(txDoc, txData, "transmitting", tx);
+        if (!containingMode.empty())
+        {
+            // Optional; the server refuses it empty.
+            yyjson_mut_obj_add_str(txDoc, txData, "containing_mode", containingMode.c_str());
+        }
         sioClient_->emit("tx_report", txData);
         yyjson_mut_doc_free(txDoc);
     }
     
     // Save last mode and TX state in case we have to reconnect.
     mode_ = mode;
+    containingMode_ = containingMode;
     tx_ = tx;
 }
 
@@ -853,6 +924,6 @@ void FreeDVReporter::showOurselvesImpl_()
     }
     
     freqChangeImpl_(lastFrequency_);
-    transmitImpl_(mode_, tx_);
+    transmitImpl_(mode_, tx_, containingMode_);
     sendMessageImpl_(message_);
 }

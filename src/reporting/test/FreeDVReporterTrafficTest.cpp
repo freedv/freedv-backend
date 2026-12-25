@@ -1233,6 +1233,66 @@ bool testRefusedAfterConnectAcknowledged()
     return report(result);
 }
 
+bool testContainingMode()
+{
+    std::cout << "Test 16 (containing_mode: sent only when given, and replayed on reconnect): ";
+
+    FakeReporterServer server;
+    CallbackLog log;
+    FreeDVReporter reporter(server.hostname(), "N1DQ", "CN98", "FreeDV Test", false);
+    registerCallbacks(reporter, log);
+
+    // Given before connecting, so it's in the replay.
+    reporter.transmit("RADEV1", false, "NBeeTV");
+
+    bool result = CHECK(server.valid());
+    reporter.connect();
+    JsonDoc auth;
+    result &= CHECK(server.completeHandshake(auth));
+    result &= CHECK(server.sendEvent("connection_successful", "{}"));
+
+    JsonDoc args;
+    result &= CHECK(server.expectEvent("tx_report", args));
+    result &= CHECK((getStr(args.root(), "mode") == "RADEV1"));
+    result &= CHECK((getStr(args.root(), "containing_mode") == "NBeeTV"));
+    result &= CHECK(server.expectEvent("message_update"));
+    server.skipped.clear();
+
+    reporter.transmit("RADEV1", true, "NBeeTV");
+    result &= CHECK(server.expectEvent("tx_report", args));
+    result &= CHECK(yyjson_is_true(yyjson_obj_get(args.root(), "transmitting")));
+    result &= CHECK((getStr(args.root(), "containing_mode") == "NBeeTV"));
+
+    // None: the field's left out, as the server refuses it empty.
+    reporter.transmit("RADEV1", false, "");
+    result &= CHECK(server.expectEvent("tx_report", args));
+    result &= CHECK((yyjson_obj_get(args.root(), "containing_mode") == nullptr));
+    reporter.transmit("RADEV1", true);
+    result &= CHECK(server.expectEvent("tx_report", args));
+    result &= CHECK((yyjson_obj_get(args.root(), "containing_mode") == nullptr));
+
+    reporter.addReceiveRecord("K6AQ", "RADEV1", 14236000, 4, "NBeeTV");
+    result &= CHECK(server.expectEvent("rx_report", args));
+    result &= CHECK((getStr(args.root(), "callsign") == "K6AQ"));
+    result &= CHECK((getStr(args.root(), "containing_mode") == "NBeeTV"));
+    reporter.addReceiveRecord("K6AQ", "RADEV1", 14236000, 4);
+    result &= CHECK(server.expectEvent("rx_report", args));
+    result &= CHECK((yyjson_obj_get(args.root(), "containing_mode") == nullptr));
+
+    // And from the server, to the app.
+    reporter.setOnTransmitUpdateWithContainingModeFn([&](std::string sid, std::string, std::string, std::string,
+                                                         std::string mode, bool, std::string, std::string containingMode) {
+        log.add("tx_report_cm " + sid + " " + mode + " [" + containingMode + "]");
+    });
+    result &= CHECK(server.sendEvent("tx_report",
+        R"({"sid":"s1","last_update":"u","callsign":"K6AQ","grid_square":"DM12","mode":"RADEV1",)"
+        R"("transmitting":true,"last_tx":null,"containing_mode":"NBeeTV"})"));
+    result &= CHECK(log.waitFor("tx_report_cm s1 RADEV1 [NBeeTV]"));
+
+    result &= CHECK(server.skipped.empty());
+    return report(result);
+}
+
 } // namespace
 
 int main(int, char**)
@@ -1271,6 +1331,7 @@ int main(int, char**)
     result &= testRawClientNoConnectFnAndNamelessEvent();
     result &= testRefusedCallsignFallsBackToViewing();
     result &= testRefusedAfterConnectAcknowledged();
+    result &= testContainingMode();
 
     return result ? 0 : -1;
 }
