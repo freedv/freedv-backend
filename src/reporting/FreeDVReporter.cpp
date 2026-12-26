@@ -291,13 +291,13 @@ void FreeDVReporter::setOnReceiveUpdateFn(RxUpdateFn fn)
 void FreeDVReporter::setOnTransmitUpdateWithContainingModeFn(TxUpdateWithContainingModeFn fn)
 {
     std::unique_lock<std::mutex> lk(objMutex_);
-    onTransmitUpdateWithContainingModeFn_ = fn;
+    onTransmitUpdateWithContainingModeFn_ = std::move(fn);
 }
 
 void FreeDVReporter::setOnReceiveUpdateWithContainingModeFn(RxUpdateWithContainingModeFn fn)
 {
     std::unique_lock<std::mutex> lk(objMutex_);
-    onReceiveUpdateWithContainingModeFn_ = fn;
+    onReceiveUpdateWithContainingModeFn_ = std::move(fn);
 }
 
 void FreeDVReporter::setOnQSYRequestWithSidebandFn(QsyRequestWithSidebandFn fn)
@@ -605,6 +605,9 @@ void FreeDVReporter::onFreeDVReporterTransmitReport_(yyjson_val* msgParams)
             // last_tx is null if they've never transmitted; treat a
             // missing or non-string value the same way.
             std::string lastTx = yyjson_is_str(lastTxJson) ? yyjson_get_str(lastTxJson) : "";
+            // Optional, so its absence (or a bad value) is no reason to
+            // drop the report.
+            std::string containingMode = yyjson_is_str(containingModeJson) ? yyjson_get_str(containingModeJson) : "";
             if (onTransmitUpdateWithContainingModeFn_)
             {
                 onTransmitUpdateWithContainingModeFn_(
@@ -615,9 +618,7 @@ void FreeDVReporter::onFreeDVReporterTransmitReport_(yyjson_val* msgParams)
                     yyjson_get_str(modeJson),
                     yyjson_get_bool(transmittingJson),
                     lastTx,
-                    // Optional, so its absence (or a bad value) is no
-                    // reason to drop the report.
-                    yyjson_is_str(containingModeJson) ? yyjson_get_str(containingModeJson) : ""
+                    containingMode
                 );
             }
             else
@@ -646,7 +647,7 @@ void FreeDVReporter::onFreeDVReporterReceiveReport_(yyjson_val* msgParams)
     auto callsign = yyjson_obj_get(msgParams, "callsign");
     auto snr = yyjson_obj_get(msgParams, "snr");
     auto mode = yyjson_obj_get(msgParams, "mode");
-    auto containingMode = yyjson_obj_get(msgParams, "containing_mode");
+    auto containingModeJson = yyjson_obj_get(msgParams, "containing_mode");
 
     if (onReceiveUpdateFn_ || onReceiveUpdateWithContainingModeFn_)
     {
@@ -674,6 +675,8 @@ void FreeDVReporter::onFreeDVReporterReceiveReport_(yyjson_val* msgParams)
             yyjson_is_str(mode) &&
             snrValid)
         {
+            // Optional, as for tx_report.
+            std::string containingMode = yyjson_is_str(containingModeJson) ? yyjson_get_str(containingModeJson) : "";
             if (onReceiveUpdateWithContainingModeFn_)
             {
                 onReceiveUpdateWithContainingModeFn_(
@@ -684,8 +687,7 @@ void FreeDVReporter::onFreeDVReporterReceiveReport_(yyjson_val* msgParams)
                     yyjson_get_str(callsign),
                     snrVal,
                     yyjson_get_str(mode),
-                    // Optional, as for tx_report.
-                    yyjson_is_str(containingMode) ? yyjson_get_str(containingMode) : ""
+                    containingMode
                 );
             }
             else

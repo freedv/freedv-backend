@@ -1271,6 +1271,18 @@ bool testContainingMode()
     result &= CHECK(server.expectEvent("tx_report", args));
     result &= CHECK((yyjson_obj_get(args.root(), "containing_mode") == nullptr));
 
+    // Hidden and shown again: the replay has it too.
+    reporter.transmit("RADEV1", false, "NBeeTV");
+    result &= CHECK(server.expectEvent("tx_report", args));
+    reporter.hideFromView();
+    result &= CHECK(server.expectEvent("hide_self"));
+    reporter.showOurselves();
+    result &= CHECK(server.expectEvent("show_self"));
+    result &= CHECK(server.expectEvent("tx_report", args));
+    result &= CHECK((getStr(args.root(), "containing_mode") == "NBeeTV"));
+    result &= CHECK(server.expectEvent("message_update"));
+    server.skipped.clear(); // the replay's freq_change
+
     reporter.addReceiveRecord("K6AQ", "RADEV1", 14236000, 4, "NBeeTV");
     result &= CHECK(server.expectEvent("rx_report", args));
     result &= CHECK((getStr(args.root(), "callsign") == "K6AQ"));

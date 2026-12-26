@@ -914,6 +914,11 @@ bool testContainingModeHandlers()
         R"("mode":"RADEV1","transmitting":"yes","last_tx":null,"containing_mode":"NBeeTV"})",
         [&](yyjson_val* root) { FreeDVReporterTest::fireTxReport(reporter, root); });
     result &= (txCalls == 2);
+    withParsedJson(
+        R"({"sid":"s","last_update":"u","receiver_callsign":"K6AQ","receiver_grid_square":"DM12kw",)"
+        R"("callsign":"N1DQ","snr":"5","mode":"RADEV1","containing_mode":"NBeeTV"})",
+        [&](yyjson_val* root) { FreeDVReporterTest::fireRxReport(reporter, root); });
+    result &= (rxCalls == 2);
 
     std::cout << (result ? "PASS" : "FAIL") << "\n";
     return result;

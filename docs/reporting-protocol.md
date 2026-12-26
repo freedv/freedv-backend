@@ -485,7 +485,9 @@ clients send rather than something the code rejects anything else for.
 another one: e.g. `"NBeeTV"` for FreeDV sent within NBeeTV. It's optional, and the
 server refuses an empty one, so the client only includes it when it isn't empty —
 `transmit(mode, tx)` and `addReceiveRecord(callsign, mode, frequency, snr)` never send
-it. The containing mode is cached and replayed along with the mode.
+it. The server takes a `tx_report` without one to mean the station's mode isn't carried
+in another one (any more), so leaving it out is how a station stops reporting one. The
+containing mode is cached and replayed along with the mode.
 
 On every reconnect, once `connection_successful` fires again, the client automatically
 re-sends its last known frequency and sideband, mode/tx state, and message (or re-sends `hide_self` if
@@ -496,9 +498,9 @@ currently hidden) so the server-side view of this station doesn't go stale — s
 
 Also Socket.IO `EVENT` (`42`) packets. Each handler validates every field's JSON type
 before invoking the registered callback; a malformed message is silently dropped. The
-exceptions are the optional fields: a `containing_mode` that's missing or not a string
-is passed on as `""`, and `sideband` as described below; the rest of the message is
-still delivered.
+exceptions are the optional fields: a `last_tx` or `containing_mode` that's missing,
+null or not a string is passed on as `""`, and `sideband` as described below; the rest
+of the message is still delivered.
 
 | Event | Payload | Meaning |
 |---|---|---|
