@@ -27,6 +27,7 @@ public:
     static uint64_t lastFrequency(const FreeDVReporter& reporter) { return reporter.lastFrequency_; }
     static IReporter::Sideband sideband(const FreeDVReporter& reporter) { return reporter.sideband_; }
     static std::string mode(const FreeDVReporter& reporter) { return reporter.mode_; }
+    static std::string containingMode(const FreeDVReporter& reporter) { return reporter.containingMode_; }
     static bool tx(const FreeDVReporter& reporter) { return reporter.tx_; }
     static std::string message(const FreeDVReporter& reporter) { return reporter.message_; }
     static bool hidden(const FreeDVReporter& reporter) { return reporter.hidden_; }
@@ -854,6 +855,97 @@ bool testHostnameWithoutPortDefaultsToServerPort()
 }
 
 
+bool testContainingModeHandlers()
+{
+    std::cout << "Test 20 (containing_mode reaches the with-containing-mode handlers): ";
+
+    FreeDVReporter reporter("localhost", "N1DQ", "CN98", "FreeDV Test", false);
+
+    int oldTxCalls = 0, oldRxCalls = 0, txCalls = 0, rxCalls = 0;
+    std::string gotTxMode, gotTxContaining, gotRxMode, gotRxContaining;
+    reporter.setOnTransmitUpdateFn([&](std::string, std::string, std::string, std::string,
+                                       std::string, bool, std::string) { oldTxCalls++; });
+    reporter.setOnReceiveUpdateFn([&](std::string, std::string, std::string, std::string,
+                                      std::string, float, std::string) { oldRxCalls++; });
+
+    bool result = true;
+    const char* txWith =
+        R"({"sid":"s","last_update":"u","callsign":"K6AQ","grid_square":"DM12kw",)"
+        R"("mode":"RADEV1","transmitting":true,"last_tx":null,"containing_mode":"NBeeTV"})";
+    const char* rxWith =
+        R"({"sid":"s","last_update":"u","receiver_callsign":"K6AQ","receiver_grid_square":"DM12kw",)"
+        R"("callsign":"N1DQ","snr":5,"mode":"RADEV1","containing_mode":"NBeeTV"})";
+
+    // Without the new handlers, the old ones still get reports that have one.
+    withParsedJson(txWith, [&](yyjson_val* root) { FreeDVReporterTest::fireTxReport(reporter, root); });
+    withParsedJson(rxWith, [&](yyjson_val* root) { FreeDVReporterTest::fireRxReport(reporter, root); });
+    result &= (oldTxCalls == 1 && oldRxCalls == 1);
+
+    // With them, they're called instead.
+    reporter.setOnTransmitUpdateWithContainingModeFn([&](std::string, std::string, std::string, std::string,
+                                                         std::string mode, bool, std::string, std::string containingMode) {
+        txCalls++; gotTxMode = mode; gotTxContaining = containingMode;
+    });
+    reporter.setOnReceiveUpdateWithContainingModeFn([&](std::string, std::string, std::string, std::string,
+                                                        std::string, float, std::string mode, std::string containingMode) {
+        rxCalls++; gotRxMode = mode; gotRxContaining = containingMode;
+    });
+    withParsedJson(txWith, [&](yyjson_val* root) { FreeDVReporterTest::fireTxReport(reporter, root); });
+    withParsedJson(rxWith, [&](yyjson_val* root) { FreeDVReporterTest::fireRxReport(reporter, root); });
+    result &= (oldTxCalls == 1 && oldRxCalls == 1);
+    result &= (txCalls == 1 && gotTxMode == "RADEV1" && gotTxContaining == "NBeeTV");
+    result &= (rxCalls == 1 && gotRxMode == "RADEV1" && gotRxContaining == "NBeeTV");
+
+    // Missing, or not a string: still delivered, with no containing mode.
+    withParsedJson(
+        R"({"sid":"s","last_update":"u","callsign":"K6AQ","grid_square":"DM12kw",)"
+        R"("mode":"RADEV1","transmitting":true,"last_tx":null})",
+        [&](yyjson_val* root) { FreeDVReporterTest::fireTxReport(reporter, root); });
+    result &= (txCalls == 2 && gotTxContaining == "");
+    withParsedJson(
+        R"({"sid":"s","last_update":"u","receiver_callsign":"K6AQ","receiver_grid_square":"DM12kw",)"
+        R"("callsign":"N1DQ","snr":5,"mode":"RADEV1","containing_mode":7})",
+        [&](yyjson_val* root) { FreeDVReporterTest::fireRxReport(reporter, root); });
+    result &= (rxCalls == 2 && gotRxContaining == "");
+
+    // A bad required field still drops the report.
+    withParsedJson(
+        R"({"sid":"s","last_update":"u","callsign":"K6AQ","grid_square":"DM12kw",)"
+        R"("mode":"RADEV1","transmitting":"yes","last_tx":null,"containing_mode":"NBeeTV"})",
+        [&](yyjson_val* root) { FreeDVReporterTest::fireTxReport(reporter, root); });
+    result &= (txCalls == 2);
+    withParsedJson(
+        R"({"sid":"s","last_update":"u","receiver_callsign":"K6AQ","receiver_grid_square":"DM12kw",)"
+        R"("callsign":"N1DQ","snr":"5","mode":"RADEV1","containing_mode":"NBeeTV"})",
+        [&](yyjson_val* root) { FreeDVReporterTest::fireRxReport(reporter, root); });
+    result &= (rxCalls == 2);
+
+    std::cout << (result ? "PASS" : "FAIL") << "\n";
+    return result;
+}
+
+bool testContainingModeSaved()
+{
+    std::cout << "Test 21 (the containing mode is kept for the replay, and cleared by transmit()): ";
+
+    FreeDVReporter reporter("localhost", "N1DQ", "CN98", "FreeDV Test", false);
+
+    bool result = true;
+    reporter.transmit("RADEV1", true, "NBeeTV");
+    result &= (FreeDVReporterTest::mode(reporter) == "RADEV1");
+    result &= (FreeDVReporterTest::containingMode(reporter) == "NBeeTV");
+    reporter.transmit("RADEV1", false);
+    result &= (FreeDVReporterTest::containingMode(reporter) == "");
+
+    // Not kept when we can't report.
+    FreeDVReporter noCallsign("localhost", "", "CN98", "FreeDV Test", false);
+    noCallsign.transmit("RADEV1", true, "NBeeTV");
+    result &= (FreeDVReporterTest::containingMode(noCallsign) == "");
+
+    std::cout << (result ? "PASS" : "FAIL") << "\n";
+    return result;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -882,6 +974,8 @@ int main(int argc, char** argv)
     result &= testShowOurselvesWithoutCallback();
     result &= testBulkUpdateWithNonArrayPayloads();
     result &= testHostnameWithoutPortDefaultsToServerPort();
+    result &= testContainingModeHandlers();
+    result &= testContainingModeSaved();
 
     return result ? 0 : -1;
 }

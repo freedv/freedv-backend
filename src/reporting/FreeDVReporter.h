@@ -75,6 +75,12 @@ public:
     
     // sid, last_update, callsign, grid_square, received_callsign, snr, rxMode
     using RxUpdateFn = std::function<void(std::string, std::string, std::string, std::string, std::string, float, std::string)>;
+
+    // As TxUpdateFn and RxUpdateFn, plus the containing mode: the mode the
+    // FreeDV mode is carried in (e.g. "NBeeTV"), or empty if the station
+    // didn't report one. Called instead of the TxUpdateFn/RxUpdateFn when set.
+    using TxUpdateWithContainingModeFn = std::function<void(std::string, std::string, std::string, std::string, std::string, bool, std::string, std::string)>;
+    using RxUpdateWithContainingModeFn = std::function<void(std::string, std::string, std::string, std::string, std::string, float, std::string, std::string)>;
     
     // callsign, frequency, message
     using QsyRequestFn = std::function<void(std::string, uint64_t, std::string)>;
@@ -113,10 +119,18 @@ public:
     virtual void freqChange(uint64_t frequency) override;
     virtual void sidebandChange(Sideband sideband) override;
     virtual void transmit(std::string mode, bool tx) override;
+
+    // As transmit(), also reporting the mode the FreeDV mode is carried in
+    // (e.g. "NBeeTV"). Empty for none, which is what transmit() reports.
+    void transmit(std::string const& mode, bool tx, std::string const& containingMode);
     
     virtual void inAnalogMode(bool inAnalog) override;
     
     virtual void addReceiveRecord(std::string callsign, std::string mode, uint64_t frequency, signed char snr) override;
+
+    // As addReceiveRecord(), also reporting the mode the received FreeDV
+    // mode was carried in (e.g. "NBeeTV"). Empty for none.
+    void addReceiveRecord(std::string const& callsign, std::string const& mode, uint64_t frequency, signed char snr, std::string const& containingMode);
     virtual void send() override;
     
     void setOnReporterConnectFn(ReporterConnectionFn fn);
@@ -128,6 +142,8 @@ public:
     void setOnSidebandChangeFn(SidebandChangeFn fn);
     void setOnTransmitUpdateFn(TxUpdateFn fn);
     void setOnReceiveUpdateFn(RxUpdateFn fn);
+    void setOnTransmitUpdateWithContainingModeFn(TxUpdateWithContainingModeFn fn);
+    void setOnReceiveUpdateWithContainingModeFn(RxUpdateWithContainingModeFn fn);
     
     void setOnQSYRequestFn(QsyRequestFn fn);
 
@@ -171,6 +187,7 @@ private:
     uint64_t lastFrequency_;
     Sideband sideband_;
     std::string mode_;
+    std::string containingMode_;
     bool tx_;
     bool rxOnly_;
     bool hidden_;
@@ -187,6 +204,8 @@ private:
     SidebandChangeFn onSidebandChangeFn_;
     TxUpdateFn onTransmitUpdateFn_;
     RxUpdateFn onReceiveUpdateFn_;
+    TxUpdateWithContainingModeFn onTransmitUpdateWithContainingModeFn_;
+    RxUpdateWithContainingModeFn onReceiveUpdateWithContainingModeFn_;
     
     QsyRequestFn onQsyRequestFn_;
     QsyRequestWithSidebandFn onQsyRequestWithSidebandFn_;
@@ -208,7 +227,7 @@ private:
     void onConnectError_(std::string const& message);
     
     void freqChangeImpl_(uint64_t frequency);
-    void transmitImpl_(std::string const& mode, bool tx);
+    void transmitImpl_(std::string const& mode, bool tx, std::string const& containingMode);
     void sendMessageImpl_(std::string const& message);
     
     void hideFromViewImpl_();
