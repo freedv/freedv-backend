@@ -130,6 +130,15 @@ extern "C" {
 #include <time.h>
 #endif
 
+/* The source file's name without its folder, so that binaries don't carry
+   the path they were built in (GCC 12+, Clang 9+; older compilers get
+   __FILE__). FreeDV change: microlog itself uses __FILE__. */
+#ifdef __FILE_NAME__
+#define ULOG_FILE_NAME __FILE_NAME__
+#else
+#define ULOG_FILE_NAME __FILE__
+#endif
+
 enum { LOG_TRACE,
        LOG_DEBUG,
        LOG_INFO,
@@ -137,12 +146,12 @@ enum { LOG_TRACE,
        LOG_ERROR,
        LOG_FATAL };
 
-#define log_trace(...) ulog_log(LOG_TRACE, __FILE__, __LINE__, NULL, __VA_ARGS__)
-#define log_debug(...) ulog_log(LOG_DEBUG, __FILE__, __LINE__, NULL, __VA_ARGS__)
-#define log_info(...) ulog_log(LOG_INFO, __FILE__, __LINE__, NULL, __VA_ARGS__)
-#define log_warn(...) ulog_log(LOG_WARN, __FILE__, __LINE__, NULL, __VA_ARGS__)
-#define log_error(...) ulog_log(LOG_ERROR, __FILE__, __LINE__, NULL, __VA_ARGS__)
-#define log_fatal(...) ulog_log(LOG_FATAL, __FILE__, __LINE__, NULL, __VA_ARGS__)
+#define log_trace(...) ulog_log(LOG_TRACE, ULOG_FILE_NAME, __LINE__, NULL, __VA_ARGS__)
+#define log_debug(...) ulog_log(LOG_DEBUG, ULOG_FILE_NAME, __LINE__, NULL, __VA_ARGS__)
+#define log_info(...) ulog_log(LOG_INFO, ULOG_FILE_NAME, __LINE__, NULL, __VA_ARGS__)
+#define log_warn(...) ulog_log(LOG_WARN, ULOG_FILE_NAME, __LINE__, NULL, __VA_ARGS__)
+#define log_error(...) ulog_log(LOG_ERROR, ULOG_FILE_NAME, __LINE__, NULL, __VA_ARGS__)
+#define log_fatal(...) ulog_log(LOG_FATAL, ULOG_FILE_NAME, __LINE__, NULL, __VA_ARGS__)
 
 
 /// @brief Event structure
@@ -280,12 +289,12 @@ int ulog_add_fp(FILE *fp, int level);
 ============================================================================ */
 
 #define TOPIC_NOT_FOUND 0x7FFFFFFF
-#define logt_trace(TOPIC_NAME, ...) ulog_log(LOG_TRACE, __FILE__, __LINE__, TOPIC_NAME, __VA_ARGS__)
-#define logt_debug(TOPIC_NAME, ...) ulog_log(LOG_DEBUG, __FILE__, __LINE__, TOPIC_NAME, __VA_ARGS__)
-#define logt_info(TOPIC_NAME, ...) ulog_log(LOG_INFO, __FILE__, __LINE__, TOPIC_NAME, __VA_ARGS__)
-#define logt_warn(TOPIC_NAME, ...) ulog_log(LOG_WARN, __FILE__, __LINE__, TOPIC_NAME, __VA_ARGS__)
-#define logt_error(TOPIC_NAME, ...) ulog_log(LOG_ERROR, __FILE__, __LINE__, TOPIC_NAME, __VA_ARGS__)
-#define logt_fatal(TOPIC_NAME, ...) ulog_log(LOG_FATAL, __FILE__, __LINE__, TOPIC_NAME, __VA_ARGS__)
+#define logt_trace(TOPIC_NAME, ...) ulog_log(LOG_TRACE, ULOG_FILE_NAME, __LINE__, TOPIC_NAME, __VA_ARGS__)
+#define logt_debug(TOPIC_NAME, ...) ulog_log(LOG_DEBUG, ULOG_FILE_NAME, __LINE__, TOPIC_NAME, __VA_ARGS__)
+#define logt_info(TOPIC_NAME, ...) ulog_log(LOG_INFO, ULOG_FILE_NAME, __LINE__, TOPIC_NAME, __VA_ARGS__)
+#define logt_warn(TOPIC_NAME, ...) ulog_log(LOG_WARN, ULOG_FILE_NAME, __LINE__, TOPIC_NAME, __VA_ARGS__)
+#define logt_error(TOPIC_NAME, ...) ulog_log(LOG_ERROR, ULOG_FILE_NAME, __LINE__, TOPIC_NAME, __VA_ARGS__)
+#define logt_fatal(TOPIC_NAME, ...) ulog_log(LOG_FATAL, ULOG_FILE_NAME, __LINE__, TOPIC_NAME, __VA_ARGS__)
 
 #if FEATURE_TOPICS
 

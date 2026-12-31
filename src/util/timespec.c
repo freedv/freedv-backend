@@ -416,12 +416,20 @@ struct timespec timespec_normalise(struct timespec ts)
 #ifdef TEST
 #include <stdio.h>
 
+/* The file's name without its folder (GCC 12+, Clang 9+), so the test
+   binary doesn't carry the path it was built in. FreeDV change. */
+#ifdef __FILE_NAME__
+#define TIMESPEC_FILE_NAME __FILE_NAME__
+#else
+#define TIMESPEC_FILE_NAME __FILE__
+#endif
+
 #define TEST_NORMALISE(ts_sec, ts_nsec, expect_sec, expect_nsec) { \
 	struct timespec in  = { .tv_sec = ts_sec, .tv_nsec = ts_nsec }; \
 	struct timespec got = timespec_normalise(in); \
 	if(got.tv_sec != expect_sec || got.tv_nsec != expect_nsec) \
 	{ \
-		printf("%s:%d: timespec_normalise({%ld, %ld}) returned wrong values\n", __FILE__, __LINE__, \
+		printf("%s:%d: timespec_normalise({%ld, %ld}) returned wrong values\n", TIMESPEC_FILE_NAME, __LINE__, \
 			(long)(ts_sec), (long)(ts_nsec)); \
 		printf("    Expected: {%ld, %ld}\n", (long)(expect_sec), (long)(expect_nsec)); \
 		printf("    Got:      {%ld, %ld}\n", (long)(got.tv_sec), (long)(got.tv_nsec)); \
@@ -466,7 +474,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	int got = func(ts1, ts2); \
 	if(got != expect) \
 	{ \
-		printf("%s:%d: " #func "({%ld, %ld}, {%ld, %ld}) returned %d, expected %s\n", __FILE__, __LINE__, \
+		printf("%s:%d: " #func "({%ld, %ld}, {%ld, %ld}) returned %d, expected %s\n", TIMESPEC_FILE_NAME, __LINE__, \
 			(long)(ts1_sec), (long)(ts1_nsec), (long)(ts2_sec), (long)(ts2_nsec), \
 			got, #expect); \
 		++result; \
@@ -477,7 +485,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	struct timespec got = timespec_from_double(d_secs);  \
 	if(got.tv_sec != expect_sec || got.tv_nsec != expect_nsec) \
 	{ \
-		printf("%s:%d: timespec_from_double(%f) returned wrong values\n", __FILE__, __LINE__, (double)(d_secs)); \
+		printf("%s:%d: timespec_from_double(%f) returned wrong values\n", TIMESPEC_FILE_NAME, __LINE__, (double)(d_secs)); \
 		printf("    Expected: {%ld, %ld}\n", (long)(expect_sec), (long)(expect_nsec)); \
 		printf("    Got:      {%ld, %ld}\n", (long)(got.tv_sec), (long)(got.tv_nsec)); \
 		++result; \
@@ -488,7 +496,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	struct timespec ts = { .tv_sec = ts_sec, .tv_nsec = ts_nsec }; \
 	double got = timespec_to_double(ts); \
 	if(got != expect) { \
-		printf("%s:%d: timespec_to_double({%ld, %ld}) returned wrong value\n", __FILE__, __LINE__, \
+		printf("%s:%d: timespec_to_double({%ld, %ld}) returned wrong value\n", TIMESPEC_FILE_NAME, __LINE__, \
 			(long)(ts_sec), (long)(ts_nsec)); \
 		printf("    Expected: %f\n", (double)(expect)); \
 		printf("    Got:      %f\n", got); \
@@ -501,7 +509,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	struct timespec got = timespec_from_timeval(tv); \
 	if(got.tv_sec != expect_sec || got.tv_nsec != expect_nsec) \
 	{ \
-		printf("%s:%d: timespec_from_timeval({%ld, %ld}) returned wrong values\n", __FILE__, __LINE__, \
+		printf("%s:%d: timespec_from_timeval({%ld, %ld}) returned wrong values\n", TIMESPEC_FILE_NAME, __LINE__, \
 			(long)(in_sec), (long)(in_usec)); \
 		printf("    Expected: {%ld, %ld}\n", (long)(expect_sec), (long)(expect_nsec)); \
 		printf("    Got:      {%ld, %ld}\n", (long)(got.tv_sec), (long)(got.tv_nsec)); \
@@ -514,7 +522,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	struct timeval got = timespec_to_timeval(ts); \
 	if(got.tv_sec != expect_sec || got.tv_usec != expect_usec) \
 	{ \
-		printf("%s:%d: timespec_to_timeval({%ld, %ld}) returned wrong values\n", __FILE__, __LINE__, \
+		printf("%s:%d: timespec_to_timeval({%ld, %ld}) returned wrong values\n", TIMESPEC_FILE_NAME, __LINE__, \
 			(long)(ts_sec), (long)(ts_nsec)); \
 		printf("    Expected: {%ld, %ld}\n", (long)(expect_sec), (long)(expect_usec)); \
 		printf("    Got:      {%ld, %ld}\n", (long)(got.tv_sec), (long)(got.tv_usec)); \
@@ -526,7 +534,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	struct timespec got = timespec_from_ms(msecs);  \
 	if(got.tv_sec != expect_sec || got.tv_nsec != expect_nsec) \
 	{ \
-		printf("%s:%d: timespec_from_ms(%ld) returned wrong values\n", __FILE__, __LINE__, (long)(msecs)); \
+		printf("%s:%d: timespec_from_ms(%ld) returned wrong values\n", TIMESPEC_FILE_NAME, __LINE__, (long)(msecs)); \
 		printf("    Expected: {%ld, %ld}\n", (long)(expect_sec), (long)(expect_nsec)); \
 		printf("    Got:      {%ld, %ld}\n", (long)(got.tv_sec), (long)(got.tv_nsec)); \
 		++result; \
@@ -537,7 +545,7 @@ struct timespec timespec_normalise(struct timespec ts)
 	struct timespec ts = { .tv_sec = ts_sec, .tv_nsec = ts_nsec }; \
 	long got = timespec_to_ms(ts); \
 	if(got != expect) { \
-		printf("%s:%d: timespec_to_ms({%ld, %ld}) returned wrong value\n", __FILE__, __LINE__, \
+		printf("%s:%d: timespec_to_ms({%ld, %ld}) returned wrong value\n", TIMESPEC_FILE_NAME, __LINE__, \
 			(long)(ts_sec), (long)(ts_nsec)); \
 		printf("    Expected: %ld\n", (long)(expect)); \
 		printf("    Got:      %ld\n", got); \

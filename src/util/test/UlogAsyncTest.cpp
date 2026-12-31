@@ -527,7 +527,7 @@ void enqueueDirect(const char* fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    ulog_async_enqueue(LOG_INFO, __FILE__, __LINE__, fmt, ap);
+    ulog_async_enqueue(LOG_INFO, ULOG_FILE_NAME, __LINE__, fmt, ap);
     va_end(ap);
 }
 
