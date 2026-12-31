@@ -98,7 +98,7 @@ static_assert((kQueueLen & (kQueueLen - 1)) == 0, "kQueueLen must be a power of 
 struct Record
 {
     const char*   fmt;      // static lifetime (string literal)
-    const char*   file;     // static lifetime (__FILE__)
+    const char*   file;     // static lifetime (__FILE_NAME__)
     int           line;
     int           level;
     std::int64_t  tvSec;

@@ -103,7 +103,7 @@ unsigned long ulog_async_dropped_count(void);
 /// precision, positional (%1$) specifiers, and wide-character %ls/%lc.
 ///
 /// @param level   - ulog level (LOG_TRACE .. LOG_FATAL)
-/// @param file    - source file (static lifetime, e.g. __FILE__)
+/// @param file    - source file (static lifetime, e.g. __FILE_NAME__)
 /// @param line    - source line
 /// @param fmt     - printf-style format string (static lifetime)
 /// @param args    - argument list matching fmt

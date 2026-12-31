@@ -523,11 +523,19 @@ bool testArgumentSpaceRunsOut()
     return result;
 }
 
+// The file's name without its folder, so the binary doesn't carry the
+// path it was built in (GCC 12+, Clang 9+; older compilers get __FILE__).
+#ifdef __FILE_NAME__
+#define TEST_FILE_NAME __FILE_NAME__
+#else
+#define TEST_FILE_NAME __FILE__
+#endif
+
 void enqueueDirect(const char* fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    ulog_async_enqueue(LOG_INFO, __FILE__, __LINE__, fmt, ap);
+    ulog_async_enqueue(LOG_INFO, TEST_FILE_NAME, __LINE__, fmt, ap);
     va_end(ap);
 }
 
