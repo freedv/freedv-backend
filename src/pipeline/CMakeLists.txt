@@ -17,6 +17,7 @@ add_library(fdv_audio_pipeline ${FREEDV_BACKEND_LIBRARY_TYPE}
     TapStep.cpp
     ToneInterfererStep.cpp
     rade_text.cpp
+    rade_text_v1.cpp
     rade_bwe_data.c
     ldpc_encode.cpp
     ldpc_decode.cpp
@@ -86,6 +87,11 @@ DefineUnitTest(RadeTextTest)
 target_link_libraries(RadeTextTest PRIVATE rade::rade FreeDVBackend::samplerate)
 
 DefineUnitTest(RadeTextUnitTest)
+
+DefineUnitTest(RadeTextV1Test)
+target_link_libraries(RadeTextV1Test PRIVATE rade::rade FreeDVBackend::samplerate)
+
+DefineUnitTest(RadeTextV1UnitTest)
 
 # Monte Carlo evaluation of rade_text receive combining (not run by ctest;
 # see test/RadeTextSim.cpp). Compiles rade_text.cpp directly and always
